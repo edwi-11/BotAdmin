@@ -118,6 +118,14 @@ from handlers.donations import (
     donar_precheckout_callback,
     donar_successful_payment,
 )
+from handlers.anonymous import (
+    anon_callback,
+    anon_clear_on_command,
+    anonimo_command,
+    deliver_pending,
+    handle_anon_start_deeplink,
+    try_consume_anon_input,
+)
 from handlers.secret_messages import (
     handle_secret_start_deeplink,
     secret_callback,
@@ -175,6 +183,7 @@ BROADCAST_DELAY_BETWEEN_GROUPS = 0.05
 BOT_COMMANDS = [
     BotCommand("start", "Abrir el menú de configuración"),
     BotCommand("menu", "Abrir el menú de configuración"),
+    BotCommand("anonimo", "Obtener tu enlace de mensajes anónimos"),
     BotCommand("admin", "Otorgar administración"),
     BotCommand("unadmin", "Revocar administración"),
     BotCommand("warn", "Advertir a un usuario"),
@@ -477,6 +486,8 @@ async def on_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
     if await try_consume_captcha_log_forward(update, context):
         return
+    if await try_consume_anon_input(update, context):
+        return
     if await try_consume_pending_secret_edit(update, context):
         return
     if await try_consume_draft_input(update, context):
@@ -515,6 +526,11 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         user = update.effective_user
         await db.upsert_user(user.id, user.username, user.first_name)
         await db.set_dm_ok(user.id, True)
+        # Mensajes anónimos que quedaron sin entregar mientras no podíamos escribirle.
+        try:
+            await deliver_pending(context, user.id)
+        except Exception:
+            logger.exception("No se pudieron entregar los mensajes anónimos pendientes")
 
         pending = await db.get_pending_captcha_for_user(user.id)
         if pending is not None:
@@ -528,6 +544,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             return
 
     if await handle_secret_start_deeplink(update, context):
+        return
+    if await handle_anon_start_deeplink(update, context):
         return
     if await handle_confession_start_deeplink(update, context):
         return
@@ -626,6 +644,12 @@ def build_application() -> Application:
     # --- Menú de configuración con botones (todo pasa por aquí) ---
     application.add_handler(CommandHandler("start", start_command))
     application.add_handler(CommandHandler("menu", menu_command))
+    # Mensajes anónimos: cualquier comando en privado limpia el estado de escritura.
+    application.add_handler(
+        MessageHandler(filters.COMMAND & filters.ChatType.PRIVATE, anon_clear_on_command), group=-12
+    )
+    application.add_handler(CommandHandler("anonimo", anonimo_command))
+    application.add_handler(CallbackQueryHandler(anon_callback, pattern=r"^anon:"))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^m:"))
     application.add_handler(CallbackQueryHandler(report_callback, pattern=r"^rpt:"))
     application.add_handler(CallbackQueryHandler(recurring_callback, pattern=r"^r:"))

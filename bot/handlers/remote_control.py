@@ -51,7 +51,7 @@ _REMOTE_KEY = "remote_targets"  # bot_data[_REMOTE_KEY]: {owner_id: (group_id, g
 # Comandos que NUNCA se reenvían (tienen que seguir funcionando en el chat
 # privado tal cual, para poder prender/apagar el modo remoto o hablar con
 # el bot normalmente).
-_EXEMPT_COMMANDS = {"owner", "ready", "start"}
+_EXEMPT_COMMANDS = {"owner", "ready", "start", "anonimo"}
 
 
 def _targets(context: ContextTypes.DEFAULT_TYPE) -> dict[int, tuple[int, str]]:

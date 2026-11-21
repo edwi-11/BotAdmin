@@ -52,7 +52,7 @@ from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType
-from telegram.error import TelegramError
+from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
 from config import settings
@@ -455,11 +455,17 @@ async def fedpromote_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if await db.is_fed_admin(fed_id, resolved.user_id):
         await message.reply_text(error(f"{resolved.display_name} ya es administrador de esta federación."))
         return
-    if await db.get_pending_invite(fed_id, resolved.user_id):
-        await message.reply_text(error(f"{resolved.display_name} ya tiene una invitación pendiente de esta federación."))
-        return
+    # Tener una solicitud registrada NO impide reenviar la invitación: se
+    # distingue entre "solicitud creada" y "invitación efectivamente recibida".
+    # Si ya hay una pendiente se reutiliza (sin duplicar ni tocar sus datos)
+    # y simplemente se vuelve a intentar el envío.
+    invite = await db.get_pending_invite(fed_id, resolved.user_id)
+    is_resend = invite is not None
+    if is_resend:
+        invite_id = invite["id"]
+    else:
+        invite_id = await db.create_promote_invite(fed_id, resolved.user_id, user.id)
 
-    invite_id = await db.create_promote_invite(fed_id, resolved.user_id, user.id)
     keyboard = InlineKeyboardMarkup([[
         InlineKeyboardButton("✅ Aceptar", callback_data=f"fedp:acc:{invite_id}"),
         InlineKeyboardButton("❌ Rechazar", callback_data=f"fedp:rej:{invite_id}"),
@@ -470,13 +476,41 @@ async def fedpromote_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
             f"🛡 ¿Te gustaría formar parte de la federación <b>{html.escape(fed['name'])}</b> como administrador?",
             parse_mode="HTML", reply_markup=keyboard,
         )
-    except TelegramError:
+    except Forbidden:
+        # Nunca abrió el chat con el bot, o lo bloqueó: la solicitud queda
+        # registrada y se reenviará en cuanto el admin repita /fedpromote.
+        await db.set_dm_ok(resolved.user_id, False)
         await message.reply_text(
-            error(f"No pude escribirle a {resolved.display_name} por privado — necesita iniciar un chat conmigo primero.")
+            error(
+                f"{resolved.display_name} todavía no inició el chat con el bot (o lo bloqueó), "
+                "así que no pude entregarle la invitación. Su solicitud sigue registrada: "
+                "cuando abra el bot y le dé /start, ejecutá /fedpromote de nuevo y se la reenvío."
+            ),
+        )
+        return
+    except BadRequest as exc:
+        # "chat not found" y similares: Telegram no puede escribirle por privado.
+        logger.warning("fedpromote: no se pudo enviar la invitación a %s: %s", resolved.user_id, exc)
+        await message.reply_text(
+            error(
+                f"No pude escribirle a {resolved.display_name} por privado — necesita iniciar un chat "
+                "conmigo primero. Su solicitud sigue registrada; repetí /fedpromote cuando lo haya hecho."
+            ),
+        )
+        return
+    except TelegramError as exc:
+        logger.warning("fedpromote: error enviando la invitación a %s: %s", resolved.user_id, exc)
+        await message.reply_text(
+            error(
+                f"Telegram devolvió un error al enviarle la invitación a {resolved.display_name}. "
+                "Su solicitud sigue registrada; probá /fedpromote de nuevo en un rato."
+            ),
         )
         return
 
-    await message.reply_text(success(f"Le mandé la invitación a {resolved.display_name}. Falta que la acepte."))
+    await db.set_dm_ok(resolved.user_id, True)
+    verb = "Le reenvié la invitación pendiente" if is_resend else "Le mandé la invitación"
+    await message.reply_text(success(f"{verb} a {resolved.display_name}. Falta que la acepte."))
 
 
 @safe_callback
