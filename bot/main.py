@@ -78,6 +78,8 @@ from handlers.wa_stickers import wasticker_command
 from handlers.emoji import register_emoji_handlers
 from handlers.horoscopo import horoscopo_command, try_consume_pending_birthdate
 from handlers.menu import menu_callback, menu_command, try_consume_pending_input
+from handlers.miniapp import config_command, send_config_message, set_bot_username
+from miniapp.server import MiniAppServer
 from utils.message_log import track_message
 from handlers.greetings import (
     on_left_member,
@@ -183,6 +185,7 @@ BROADCAST_DELAY_BETWEEN_GROUPS = 0.05
 BOT_COMMANDS = [
     BotCommand("start", "Abrir el menú de configuración"),
     BotCommand("menu", "Abrir el menú de configuración"),
+    BotCommand("config", "Abrir la Mini App de configuración"),
     BotCommand("anonimo", "Obtener tu enlace de mensajes anónimos"),
     BotCommand("admin", "Otorgar administración"),
     BotCommand("unadmin", "Revocar administración"),
@@ -435,6 +438,14 @@ async def post_init(application: Application) -> None:
     application.bot_data["db"] = db
     application.bot_data["afk_cache"] = await load_afk_cache(db)
     await application.bot.set_my_commands(BOT_COMMANDS)
+    set_bot_username((await application.bot.get_me()).username)
+    if settings.miniapp_port:
+        try:
+            miniapp = MiniAppServer(application)
+            await miniapp.start()
+            application.bot_data["miniapp_server"] = miniapp
+        except OSError as exc:
+            logger.error("No se pudo iniciar el servidor de la Mini App: %s", exc)
     await load_all_recurring_jobs(application, db)
     if application.job_queue is not None:
         application.job_queue.run_repeating(
@@ -450,6 +461,9 @@ async def post_init(application: Application) -> None:
 
 
 async def post_shutdown(application: Application) -> None:
+    miniapp = application.bot_data.get("miniapp_server")
+    if miniapp is not None:
+        await miniapp.stop()
     await close_anuncios(application)
     db: Database | None = application.bot_data.get("db")
     if db is not None:
@@ -551,6 +565,9 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
     if await handle_votacion_start_deeplink(update, context):
         return
+    if (context.args or [""])[0] == "config" and update.effective_chat.type == "private":
+        await send_config_message(update)
+        return
     await menu_command(update, context)
 
 
@@ -644,6 +661,7 @@ def build_application() -> Application:
     # --- Menú de configuración con botones (todo pasa por aquí) ---
     application.add_handler(CommandHandler("start", start_command))
     application.add_handler(CommandHandler("menu", menu_command))
+    application.add_handler(CommandHandler("config", config_command))
     # Mensajes anónimos: cualquier comando en privado limpia el estado de escritura.
     application.add_handler(
         MessageHandler(filters.COMMAND & filters.ChatType.PRIVATE, anon_clear_on_command), group=-12

@@ -29,6 +29,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from database import Database
+from handlers.miniapp import miniapp_button
 from handlers.recurring import MEDIA_LABELS, _extract_content
 from utils.callbacks import safe_callback
 from utils.entities import buttons_to_json, describe_buttons, json_to_buttons, parse_buttons_text
@@ -135,6 +136,10 @@ def build_main_menu(group_id: int, is_private: bool) -> InlineKeyboardMarkup:
         pair = SOON_SECTIONS[i:i + 2]
         row = [InlineKeyboardButton(f"{emoji} {label}", callback_data=f"m:soon:{code}") for code, label, emoji in pair]
         rows.append(row)
+
+    app_button = miniapp_button("🚀 Mini App", is_private)
+    if app_button is not None:
+        rows.append([app_button])
 
     bottom = []
     if is_private:

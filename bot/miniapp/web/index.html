@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>CEO · Panel</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--ae:#087EEA;--az:#2458D8;--mo:#7624DB;--ink:#111B35;--bg:#F3F6FD;--card:#fff;--mut:#6B7794;--line:#E4E9F5;--ok:#17b26a;--bad:#e5484d;
+--grad:linear-gradient(135deg,#087EEA 0%,#2458D8 45%,#7624DB 100%);--sh:0 6px 20px rgba(36,88,216,.10);--r:20px}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;font-size:15px}
+body{padding-bottom:calc(84px + env(safe-area-inset-bottom,0px))}
+.hero{background:var(--grad);color:#fff;padding:calc(18px + env(safe-area-inset-top,0px)) 18px 62px;border-radius:0 0 32px 32px;position:relative;overflow:hidden}
+.hero:before,.hero:after{content:"";position:absolute;border-radius:50%;background:rgba(255,255,255,.09)}
+.hero:before{width:200px;height:200px;right:-60px;top:-70px}.hero:after{width:120px;height:120px;left:-40px;bottom:-50px}
+.hero-top{display:flex;align-items:center;gap:12px;position:relative;z-index:1}
+.hero img{width:52px;height:52px;background:#fff;border-radius:16px;padding:5px;box-shadow:0 6px 16px rgba(0,0,0,.18)}
+.hero h1{margin:0;font-size:19px;font-weight:800;letter-spacing:.2px}.hero p{margin:2px 0 0;opacity:.85;font-size:13px}
+.hero .back{border:0;background:rgba(255,255,255,.18);color:#fff;width:38px;height:38px;border-radius:12px;font-size:20px;cursor:pointer}
+main{padding:0 14px;margin-top:-40px;position:relative;z-index:2;animation:fade .25s ease}
+@keyframes fade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.card{background:var(--card);border-radius:var(--r);box-shadow:var(--sh);padding:16px;margin-bottom:14px}
+.card h3{margin:0 0 4px;font-size:15px}.sub{color:var(--mut);font-size:13px;margin:0 0 10px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.stat{background:linear-gradient(160deg,#f5f8ff,#f1ecff);border-radius:16px;padding:12px 8px;text-align:center}
+.stat b{display:block;font-size:20px;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.stat span{font-size:11px;color:var(--mut)}
+.sec{font-weight:700;font-size:13px;color:var(--mut);margin:18px 4px 8px;text-transform:uppercase;letter-spacing:.6px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tile{background:var(--card);border:0;border-radius:18px;box-shadow:var(--sh);padding:14px;text-align:left;cursor:pointer;display:flex;flex-direction:column;gap:8px;color:var(--ink);font:inherit;position:relative;transition:transform .12s}
+.tile:active{transform:scale(.97)}
+.tile .ic{width:40px;height:40px;border-radius:13px;background:var(--grad);display:grid;place-items:center;font-size:20px;box-shadow:0 6px 14px rgba(36,88,216,.3)}
+.tile b{font-size:14px}.tile small{color:var(--mut);font-size:12px}
+.tile.soon{opacity:.55}.tile.soon .ic{background:#b9c3dd;box-shadow:none}
+.dot{position:absolute;top:12px;right:12px;width:10px;height:10px;border-radius:50%;background:#c4cbe0}.dot.on{background:var(--ok);box-shadow:0 0 0 4px rgba(23,178,106,.18)}
+.row{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}.row:last-child{border:0}
+.row .t{flex:1;min-width:0}.row .t b{display:block;font-size:14px}.row .t small{color:var(--mut);font-size:12px}
+.grp{display:flex;align-items:center;gap:12px;padding:12px;background:var(--card);border-radius:18px;box-shadow:var(--sh);margin-bottom:10px;cursor:pointer;border:2px solid transparent}
+.grp.sel{border-color:var(--ae)}
+.av{width:46px;height:46px;border-radius:15px;background:var(--grad);color:#fff;font-weight:800;display:grid;place-items:center;overflow:hidden;flex:none}
+.av img{width:100%;height:100%;object-fit:cover}
+.sw{position:relative;width:48px;height:28px;flex:none}.sw input{display:none}
+.sw i{position:absolute;inset:0;background:#cdd5ea;border-radius:99px;transition:.2s}
+.sw i:after{content:"";position:absolute;left:3px;top:3px;width:22px;height:22px;background:#fff;border-radius:50%;box-shadow:0 2px 5px rgba(0,0,0,.25);transition:.2s}
+.sw input:checked+i{background:var(--grad)}.sw input:checked+i:after{transform:translateX(20px)}
+select,input[type=text],input[type=number],textarea{font:inherit;color:var(--ink);background:#f6f8fe;border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;outline:0;max-width:100%}
+select:focus,input:focus,textarea:focus{border-color:var(--ae)}
+textarea{width:100%;min-height:150px;resize:vertical}
+.btn{border:0;border-radius:14px;padding:12px 16px;font:inherit;font-weight:700;cursor:pointer;color:#fff;background:var(--grad);box-shadow:0 6px 14px rgba(36,88,216,.3)}
+.btn.ghost{background:#eef2fc;color:var(--az);box-shadow:none}.btn.danger{background:var(--bad);box-shadow:none}.btn.sm{padding:8px 12px;font-size:13px;border-radius:11px}
+.btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.stepper{display:flex;align-items:center;gap:8px}.stepper button{width:34px;height:34px;border-radius:11px;border:0;background:#eef2fc;color:var(--az);font-size:18px;font-weight:800}
+.stepper b{min-width:28px;text-align:center}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.chip{background:#eef2fc;color:var(--az);border-radius:99px;padding:6px 6px 6px 12px;font-size:13px;display:flex;align-items:center;gap:6px}
+.chip button{border:0;background:#fff;border-radius:50%;width:22px;height:22px;color:var(--bad);font-weight:800}
+.pill{display:inline-block;font-size:11px;font-weight:700;padding:3px 9px;border-radius:99px;background:#e8f8f0;color:#0b8f52}.pill.off{background:#f0f1f6;color:var(--mut)}
+.note{background:#fff7e6;color:#8a5a00;border-radius:14px;padding:11px 13px;font-size:13px;margin-bottom:12px}
+.nav{position:fixed;left:0;right:0;bottom:0;background:rgba(255,255,255,.96);backdrop-filter:blur(12px);display:flex;justify-content:space-around;padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px));box-shadow:0 -6px 24px rgba(17,27,53,.08);border-radius:22px 22px 0 0;z-index:20}
+.nav button{border:0;background:none;color:var(--mut);font:inherit;font-size:11px;font-weight:600;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 18px;border-radius:14px}
+.nav button span{font-size:21px}.nav button.act{color:var(--az);background:#eef2fc}
+#toast{position:fixed;left:50%;top:calc(14px + env(safe-area-inset-top,0px));transform:translate(-50%,-90px);background:var(--ink);color:#fff;padding:10px 16px;border-radius:14px;font-size:13px;font-weight:600;z-index:60;transition:.3s;max-width:90%;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+#toast.show{transform:translate(-50%,0)}#toast.err{background:var(--bad)}
+.modal{position:fixed;inset:0;background:rgba(17,27,53,.5);display:grid;place-items:center;z-index:50;padding:24px}
+.modal div{background:#fff;border-radius:22px;padding:20px;max-width:340px;width:100%}.modal p{margin:0 0 6px}
+.center{text-align:center;color:var(--mut);padding:40px 10px}
+.spin{width:34px;height:34px;border:4px solid #dfe6f7;border-top-color:var(--az);border-radius:50%;animation:sp .8s linear infinite;margin:0 auto 10px}@keyframes sp{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div id="app"><div class="center" style="padding-top:140px"><div class="spin"></div>Cargando…</div></div>
+<div id="toast"></div>
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor('#2458D8'); tg.setBackgroundColor('#F3F6FD'); } catch (e) {} }
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const S = { me: null, groups: [], gid: null, st: null, view: 'home', stack: [], avatars: {} };
+
+// ---------------- API ----------------
+async function api(path, body) {
+  const r = await fetch('/api' + path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'X-Telegram-Init-Data': tg ? tg.initData : '', 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Error ' + r.status);
+  return j;
+}
+let tt; function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : ''); clearTimeout(tt); tt = setTimeout(() => t.className = '', 2000); }
+function confirmBox(msg) {
+  return new Promise(res => {
+    const m = document.createElement('div'); m.className = 'modal';
+    m.innerHTML = `<div><p><b>¿Confirmar?</b></p><p class="sub">${esc(msg)}</p><div class="btns" style="justify-content:flex-end"><button class="btn ghost sm" id="n">Cancelar</button><button class="btn danger sm" id="y">Confirmar</button></div></div>`;
+    document.body.appendChild(m);
+    m.querySelector('#n').onclick = () => { m.remove(); res(false); };
+    m.querySelector('#y').onclick = () => { m.remove(); res(true); };
+  });
+}
+async function avatar(gid) {
+  if (S.avatars[gid] !== undefined) return S.avatars[gid];
+  try {
+    const r = await fetch(`/api/group/${gid}/avatar`, { headers: { 'X-Telegram-Init-Data': tg ? tg.initData : '' } });
+    S.avatars[gid] = r.ok ? URL.createObjectURL(await r.blob()) : null;
+  } catch (e) { S.avatars[gid] = null; }
+  return S.avatars[gid];
+}
+const avHtml = g => `<div class="av" data-av="${g.id}">${esc((g.title || '?').trim().charAt(0).toUpperCase())}</div>`;
+function fillAvatars() { document.querySelectorAll('[data-av]').forEach(async el => { const u = await avatar(el.dataset.av); if (u) el.innerHTML = `<img src="${u}">`; }); }
+
+// ---------------- Estado ----------------
+async function loadState() { S.st = await api(`/group/${S.gid}/state`); }
+async function save(key, value, rerender = true) {
+  const prev = S.st.settings[key];
+  S.st.settings[key] = value;
+  try { await api(`/group/${S.gid}/setting`, { key, value }); toast('✅ Guardado'); }
+  catch (e) { S.st.settings[key] = prev; toast(e.message, true); }
+  if (rerender) render(true);
+}
+async function act(path, body, after) {
+  try { await api(`/group/${S.gid}/${path}`, body); await loadState(); toast('✅ Guardado'); if (after) after(); }
+  catch (e) { toast(e.message, true); }
+  render(true);
+}
+
+// ---------------- Controles ----------------
+const toggle = (key, label, desc) => `<div class="row"><div class="t"><b>${label}</b>${desc ? `<small>${desc}</small>` : ''}</div>
+<label class="sw"><input type="checkbox" data-tg="${key}" ${S.st.settings[key] ? 'checked' : ''}><i></i></label></div>`;
+const select = (key, label, opts) => `<div class="row"><div class="t"><b>${label}</b></div><select data-sel="${key}">${opts.map(([v, l]) => `<option value="${v}" ${String(S.st.settings[key]) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`;
+const stepper = (key, label, min, max, desc) => `<div class="row"><div class="t"><b>${label}</b>${desc ? `<small>${desc}</small>` : ''}</div>
+<div class="stepper"><button data-st="${key}|-1|${min}|${max}">−</button><b>${S.st.settings[key]}</b><button data-st="${key}|1|${min}|${max}">+</button></div></div>`;
+const DUR = [[0, 'Permanente'], [300, '5 minutos'], [1800, '30 minutos'], [3600, '1 hora'], [21600, '6 horas'], [86400, '1 día'], [604800, '7 días'], [2592000, '30 días']];
+const durSelect = (key, label) => {
+  const cur = S.st.settings[key]; const opts = DUR.some(d => d[0] === cur) ? DUR : [...DUR, [cur, Math.round(cur / 60) + ' min']];
+  return select(key, label, opts);
+};
+function textEditor(key, label, hint) {
+  return `<div class="card"><h3>${label}</h3><p class="sub">${hint || ''}</p><textarea id="ta_${key}" maxlength="4000">${esc(S.st.settings[key])}</textarea>
+  <div class="btns"><button class="btn" data-savetext="${key}">Guardar</button><button class="btn ghost" data-resettext="${key}">Restablecer</button></div></div>`;
+}
+const status = on => `<span class="pill ${on ? '' : 'off'}">${on ? 'Activado' : 'Desactivado'}</span>`;
+
+// ---------------- Categorías ----------------
+const CATS = [
+  { id: 'rules', ic: '📜', n: 'Reglamento', on: s => null },
+  { id: 'welcome', ic: '👋', n: 'Bienvenida', on: s => s.welcome_enabled },
+  { id: 'goodbye', ic: '🚪', n: 'Despedida', on: s => s.goodbye_enabled },
+  { id: 'afk', ic: '💤', n: 'AFK / BRB', on: s => s.afk_enabled },
+  { id: 'recurring', ic: '🔁', n: 'Mensajes recurrentes', on: () => S.st.recurring.some(r => r.enabled) },
+  { id: 'words', ic: '🚫', n: 'Palabras prohibidas', on: () => S.st.banned_words.length > 0 },
+  { id: 'autodel', ic: '🧹', n: 'Auto-eliminar', on: s => s.delete_join || s.delete_leave || s.delete_call || s.delete_pin || s.delete_commands },
+  { id: 'cleaner', ic: '🗑️', n: 'Eliminación automática', on: () => S.st.cleaner.enabled },
+  { id: 'warns', ic: '❗', n: 'Advertencias', on: () => null },
+  { id: 'captcha', ic: '🔞', n: 'Captcha', on: s => s.captcha_enabled },
+  { id: 'xmod', ic: '🛡️', n: 'Moderación extrema', on: s => s.xmod_enabled },
+  { id: 'antispam', ic: '📧', n: 'Antispam', soon: 1 },
+  { id: 'antiflood', ic: '🗣️', n: 'Anti-flood', soon: 1 },
+  { id: 'multimedia', ic: '📸', n: 'Multimedia', soon: 1 },
+  { id: 'nocturno', ic: '🌙', n: 'Modo nocturno', soon: 1 },
+];
+const catById = id => CATS.find(c => c.id === id);
+
+const PAGES = {
+  rules: () => textEditor('rules_text', '📜 Reglamento', 'Es el texto que el bot muestra como reglamento del grupo.'),
+  welcome: () => `<div class="card">${toggle('welcome_enabled', 'Bienvenida activa')}${select('welcome_send_to', 'Enviar a', [['group', 'Grupo'], ['private', 'Privado'], ['both', 'Ambos']])}${toggle('clean_welcome', 'Auto-limpiar la bienvenida anterior')}</div>
+    ${textEditor('welcome_text', '✏️ Mensaje de bienvenida', 'Variables: {mention} {name} {group}')}
+    <div class="card"><p class="sub" style="margin:0">🖼 Imagen/adjunto: <b>${S.st.welcome_has_media ? 'Sí' : 'Ninguna'}</b> · 🔘 Botones: <b>${S.st.welcome_buttons}</b><br>Para cambiar la imagen o los botones usa /menu → Bienvenida en el bot.</p></div>`,
+  goodbye: () => `<div class="card">${toggle('goodbye_enabled', 'Despedida activa')}</div>${textEditor('goodbye_text', '✏️ Mensaje de despedida', 'Variables: {name} {group}')}`,
+  afk: () => `<div class="card">${toggle('afk_enabled', 'AFK / BRB activo', 'Permite que los usuarios avisen que se ausentan.')}</div>`,
+  words: () => {
+    const w = S.st.banned_words;
+    return `<div class="card"><h3>Palabras prohibidas</h3><p class="sub">Los mensajes que las contengan serán filtrados.</p>
+      <div style="display:flex;gap:8px"><input type="text" id="newword" placeholder="Nueva palabra" style="flex:1"><button class="btn" data-addword="banned">Añadir</button></div>
+      <div class="chips">${w.length ? w.map(x => `<span class="chip">${esc(x)}<button data-delword="banned|${esc(x)}">×</button></span>`).join('') : '<span class="sub">Aún no hay palabras.</span>'}</div></div>
+      <div class="card"><h3>Castigo al detectar</h3>${select('filter_punishment', 'Acción', [['none', 'Ninguna'], ['mute', 'Silenciar'], ['ban', 'Banear']])}
+      ${S.st.settings.filter_punishment === 'mute' ? durSelect('filter_mute_seconds', 'Duración del silencio') : ''}${toggle('filter_delete', 'Eliminar el mensaje')}</div>`;
+  },
+  autodel: () => `<div class="card"><p class="sub">Elimina automáticamente estos mensajes de servicio.</p>
+    ${toggle('delete_join', 'Entradas al grupo')}${toggle('delete_leave', 'Salidas del grupo')}${toggle('delete_call', 'Llamadas de voz/video')}${toggle('delete_pin', 'Avisos de mensaje fijado')}${toggle('delete_commands', 'Comandos de usuarios')}</div>`,
+  warns: () => `<div class="card">${stepper('warn_limit', 'Límite de advertencias', 1, 20, 'Antes de aplicar el castigo')}${select('warn_action', 'Al llegar al límite', [['mute', 'Silenciar'], ['kick', 'Expulsar'], ['ban', 'Banear']])}
+    ${S.st.settings.warn_action === 'mute' ? durSelect('warn_mute_seconds', 'Duración del silencio') : ''}</div>`,
+  captcha: () => `<div class="card">${toggle('captcha_enabled', 'Captcha de edad activo', 'Verifica la edad de los nuevos miembros.')}
+    ${select('captcha_action', 'Si no cumple', [['mute', 'Silenciar'], ['ban', 'Banear']])}${stepper('captcha_min_age', 'Edad mínima', 0, 99)}${stepper('captcha_max_age', 'Edad máxima', 0, 99, '0 = sin límite')}
+    <div class="row"><div class="t"><b>Canal de registros</b><small>${esc(S.st.captcha_log_title || 'Sin configurar')} · se cambia desde /menu en el bot</small></div></div></div>`,
+  xmod: () => {
+    const w = S.st.xmod_words;
+    return `<div class="card">${toggle('xmod_enabled', 'Moderación extrema activa', 'Revisa a los usuarios que entran.')}${select('xmod_punishment', 'Castigo', [['ban', 'Banear'], ['mute', 'Silenciar']])}
+      ${S.st.settings.xmod_punishment === 'mute' ? durSelect('xmod_mute_seconds', 'Duración del silencio') : ''}
+      ${toggle('xmod_check_name', 'Revisar nombre')}${toggle('xmod_check_bio', 'Revisar biografía')}${toggle('xmod_check_photo', 'Revisar foto')}</div>
+      <div class="card"><h3>Palabras vigiladas</h3><div style="display:flex;gap:8px"><input type="text" id="newword" placeholder="Nueva palabra" style="flex:1"><button class="btn" data-addword="xmod">Añadir</button></div>
+      <div class="chips">${w.length ? w.map(x => `<span class="chip">${esc(x)}<button data-delword="xmod|${esc(x)}">×</button></span>`).join('') : '<span class="sub">Aún no hay palabras.</span>'}</div></div>`;
+  },
+  recurring: () => {
+    const r = S.st.recurring;
+    const fmt = s => s % 86400 === 0 ? `${s / 86400} d` : s % 3600 === 0 ? `${s / 3600} h` : `${Math.round(s / 60)} min`;
+    return `<div class="note">Para crear mensajes recurrentes nuevos (texto, fotos, botones) usa /menu → Mensajes recurrentes en el bot. Aquí puedes activarlos, pausarlos o eliminarlos.</div>` +
+      (r.length ? r.map(m => `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><b>#${m.id} · cada ${fmt(m.interval)}</b>${status(m.enabled)}</div>
+      <p class="sub" style="margin:8px 0 0">${esc(m.text || '(' + m.type + ')')}</p>
+      <div class="btns"><button class="btn sm ${m.enabled ? 'ghost' : ''}" data-rec="toggle|${m.id}">${m.enabled ? 'Pausar' : 'Activar'}</button><button class="btn sm danger" data-rec="delete|${m.id}">Eliminar</button></div></div>`).join('')
+        : '<div class="card center">No hay mensajes recurrentes en este grupo.</div>');
+  },
+  cleaner: () => {
+    const c = S.st.cleaner, hh = String(c.hour).padStart(2, '0') + ':' + String(c.minute).padStart(2, '0');
+    const nxt = c.next_run_at ? new Date(c.next_run_at * 1000).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' }) : '—';
+    return (c.available ? '' : '<div class="note">CEO Cleaner no está configurado en el servidor (faltan CLEANER_BOT_TOKEN / CLEANER_SHARED_SECRET).</div>') +
+      `<div class="card"><div class="row"><div class="t"><b>Eliminación automática</b><small>Próxima limpieza: ${esc(nxt)}${c.last_status ? ' · Última: ' + esc(c.last_status) : ''}</small></div>
+      <label class="sw"><input type="checkbox" data-cl="toggle" ${c.enabled ? 'checked' : ''}><i></i></label></div>
+      <div class="row"><div class="t"><b>Hora de inicio</b><small>Zona: ${esc(c.timezone)}</small></div><input type="time" id="cltime" value="${hh}" style="background:#f6f8fe;border:1.5px solid var(--line);border-radius:12px;padding:9px;font:inherit"></div>
+      <div class="row"><div class="t"><b>Frecuencia</b></div><select id="clfreq">${c.frequencies.map(f => `<option value="${f.value}" ${f.value === c.interval ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}</select></div></div>`;
+  },
+};
+
+// ---------------- Vistas ----------------
+const heroHtml = (title, sub, back) => `<div class="hero"><div class="hero-top">${back ? '<button class="back" data-back>‹</button>' : ''}<img src="/logo.png" alt="CEO"><div><h1>${title}</h1><p>${sub}</p></div></div></div>`;
+const navHtml = () => `<nav class="nav">${[['home', '🏠', 'Inicio'], ['groups', '👥', 'Grupos'], ['panel', '⚙️', 'Ajustes']].map(([v, i, l]) =>
+  `<button data-nav="${v}" class="${(S.view === v || (v === 'panel' && catById(S.view))) ? 'act' : ''}"><span>${i}</span>${l}</button>`).join('')}</nav>`;
+const curGroup = () => S.groups.find(g => g.id === S.gid);
+
+function vHome() {
+  const g = curGroup(), st = S.st;
+  const quick = ['welcome', 'warns', 'captcha', 'words'].map(id => { const c = catById(id); return `<button class="tile" data-cat="${id}"><div class="ic">${c.ic}</div><b>${c.n}</b></button>`; }).join('');
+  return heroHtml(`Hola, ${esc(S.me.name || 'admin')} 👋`, 'Panel de administración de CEO') + `<main>
+  <div class="card"><div class="stats"><div class="stat"><b>${S.groups.length}</b><span>Grupos</span></div>
+  <div class="stat"><b>${st ? st.stats.users : '–'}</b><span>Usuarios activos</span></div><div class="stat"><b>${st ? st.stats.week_messages : '–'}</b><span>Msgs. semana</span></div></div></div>
+  ${g ? `<div class="sec">Grupo seleccionado</div><div class="grp sel" data-nav="groups">${avHtml(g)}<div class="t" style="flex:1"><b>${esc(g.title)}</b><br><small class="sub">${g.members ?? '—'} miembros · cambiar</small></div>›</div>
+  <div class="sec">Accesos rápidos</div><div class="grid">${quick}</div>
+  <div class="btns"><button class="btn" style="width:100%" data-nav="panel">Ver todas las configuraciones</button></div>`
+      : `<div class="card center">No administras ningún grupo con CEO todavía.<br>Añade el bot a un grupo y pide al propietario que lo active.</div>`}</main>`;
+}
+function vGroups() {
+  return heroHtml('Mis grupos', 'Elige el grupo a configurar') + `<main>${S.groups.length ? S.groups.map(g => `<div class="grp ${g.id === S.gid ? 'sel' : ''}" data-pick="${g.id}">${avHtml(g)}
+  <div style="flex:1"><b>${esc(g.title)}</b><br><small class="sub">${g.members ?? '—'} miembros</small></div>⚙️</div>`).join('') : '<div class="card center">No hay grupos disponibles.</div>'}
+  <div class="btns"><button class="btn ghost" style="width:100%" data-refresh>↻ Actualizar lista</button></div></main>`;
+}
+function vPanel() {
+  const g = curGroup();
+  if (!g) return heroHtml('Ajustes', 'Selecciona un grupo') + '<main><div class="card center">Primero elige un grupo.<div class="btns" style="justify-content:center"><button class="btn" data-nav="groups">Elegir grupo</button></div></div></main>';
+  return heroHtml(esc(g.title), 'Configuración del grupo') + `<main><div class="grid">${CATS.map(c => {
+    const on = c.soon ? null : c.on(S.st.settings);
+    return `<button class="tile ${c.soon ? 'soon' : ''}" data-cat="${c.id}">${on !== null ? `<span class="dot ${on ? 'on' : ''}"></span>` : ''}<div class="ic">${c.ic}</div><b>${c.n}</b><small>${c.soon ? 'Próximamente' : on === null ? 'Configurar' : on ? 'Activado' : 'Desactivado'}</small></button>`;
+  }).join('')}</div></main>`;
+}
+function vCat() {
+  const c = catById(S.view);
+  return heroHtml(`${c.ic} ${c.n}`, esc(curGroup().title), true) + `<main>${PAGES[c.id]()}</main>`;
+}
+
+function render(keepScroll) {
+  const y = window.scrollY;
+  const html = S.view === 'home' ? vHome() : S.view === 'groups' ? vGroups() : S.view === 'panel' ? vPanel() : vCat();
+  $('#app').innerHTML = html + navHtml();
+  fillAvatars(); bind();
+  if (keepScroll) window.scrollTo(0, y); else window.scrollTo(0, 0);
+  if (tg) { S.view !== 'home' && S.view !== 'groups' && S.view !== 'panel' ? tg.BackButton.show() : tg.BackButton.hide(); }
+}
+function go(view) { S.view = view; render(); }
+
+// ---------------- Eventos ----------------
+function bind() {
+  const q = (sel, fn) => document.querySelectorAll(sel).forEach(fn);
+  q('[data-nav]', e => e.onclick = () => go(e.dataset.nav));
+  q('[data-back]', e => e.onclick = () => go('panel'));
+  q('[data-cat]', e => e.onclick = () => { const c = catById(e.dataset.cat); if (c.soon) return toast('Esta función aún no está disponible'); if (!S.gid) return go('groups'); go(c.id); });
+  q('[data-pick]', e => e.onclick = async () => { S.gid = Number(e.dataset.pick); try { await loadState(); go('panel'); } catch (er) { toast(er.message, true); } });
+  q('[data-refresh]', e => e.onclick = async () => { try { S.groups = (await api('/groups', { refresh: true })).groups; render(); } catch (er) { toast(er.message, true); } });
+  q('[data-tg]', e => e.onchange = () => save(e.dataset.tg, e.checked));
+  q('[data-sel]', e => e.onchange = () => { const k = e.dataset.sel; const v = /seconds$/.test(k) ? Number(e.value) : e.value; save(k, v); });
+  q('[data-st]', e => e.onclick = () => { const [k, d, mn, mx] = e.dataset.st.split('|'); const v = Math.min(+mx, Math.max(+mn, S.st.settings[k] + +d)); if (v !== S.st.settings[k]) save(k, v); });
+  q('[data-savetext]', e => e.onclick = async () => { const k = e.dataset.savetext; await save(k, $('#ta_' + k).value, false); await loadState(); render(true); });
+  q('[data-resettext]', e => e.onclick = async () => { if (!await confirmBox('Se restablecerá el texto por defecto.')) return; await save(e.dataset.resettext, '', false); await loadState(); render(true); });
+  q('[data-addword]', e => e.onclick = () => { const w = $('#newword').value.trim(); if (w) act('word', { kind: e.dataset.addword, op: 'add', word: w }); });
+  q('[data-delword]', e => e.onclick = () => { const [k, w] = e.dataset.delword.split('|'); act('word', { kind: k, op: 'remove', word: w }); });
+  q('[data-rec]', e => e.onclick = async () => { const [op, id] = e.dataset.rec.split('|'); if (op === 'delete' && !await confirmBox('Se eliminará este mensaje recurrente.')) return; act('recurring', { op, id: +id }); });
+  q('[data-cl]', e => e.onchange = async () => {
+    if (!e.checked && !await confirmBox('Se desactivará la eliminación automática.')) { e.checked = true; return; }
+    act('cleaner', { op: 'toggle' });
+  });
+  const t = $('#cltime'); if (t) t.onchange = () => { const [h, m] = t.value.split(':').map(Number); if (!isNaN(h)) act('cleaner', { op: 'time', hour: h, minute: m }); };
+  const f = $('#clfreq'); if (f) f.onchange = () => act('cleaner', { op: 'freq', interval: +f.value });
+}
+if (tg) tg.BackButton.onClick(() => go('panel'));
+
+// ---------------- Inicio ----------------
+(async function init() {
+  try {
+    S.me = await api('/me');
+    S.groups = (await api('/groups', {})).groups;
+    if (S.groups.length) { S.gid = S.groups[0].id; try { await loadState(); } catch (e) {} }
+    render();
+  } catch (e) {
+    $('#app').innerHTML = `<div class="center" style="padding-top:120px"><img src="/logo.png" width="90"><h3>No se pudo abrir el panel</h3><p>${esc(e.message)}</p></div>`;
+  }
+})();
+</script>
+</body>
+</html>

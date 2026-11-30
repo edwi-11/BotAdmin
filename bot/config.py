@@ -51,6 +51,12 @@ class Settings:
     groq_api_key: str = ""         # Respaldo gratuito cuando Gemini se queda sin cuota (opcional, ver https://console.groq.com/keys)
     groq_model: str = "openai/gpt-oss-120b"
 
+    # --- Mini App de configuración (ver miniapp/ y handlers/miniapp.py) ---
+    miniapp_url: str = ""          # URL pública HTTPS donde se sirve la Mini App (ej. https://ceo.midominio.com)
+    miniapp_host: str = "0.0.0.0"  # Interfaz donde escucha el servidor interno
+    miniapp_port: int = 8080       # Puerto del servidor interno (0 = desactivar la Mini App)
+    miniapp_direct_link: str = ""  # Opcional: enlace directo t.me/<bot>/<app> (para abrirla desde grupos)
+
     # Stickers que se envían automáticamente al ejecutar ciertos comandos.
     # Se configuran con el file_id de Telegram (ver /stickerid). Si están
     # vacíos, simplemente no se envía ningún sticker para ese evento.
@@ -103,6 +109,10 @@ def load_settings() -> Settings:
         gemini_tts_voice=os.getenv("GEMINI_TTS_VOICE", "Kore").strip(),
         groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
         groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip(),
+        miniapp_url=os.getenv("MINIAPP_URL", "").strip().rstrip("/"),
+        miniapp_host=os.getenv("MINIAPP_HOST", "0.0.0.0").strip() or "0.0.0.0",
+        miniapp_port=int(os.getenv("MINIAPP_PORT", "8080") or 8080),
+        miniapp_direct_link=os.getenv("MINIAPP_DIRECT_LINK", "").strip(),
         sticker_ban=os.getenv("STICKER_BAN", "").strip(),
         sticker_mute=os.getenv("STICKER_MUTE", "").strip(),
         sticker_brb=os.getenv("STICKER_BRB", "").strip(),

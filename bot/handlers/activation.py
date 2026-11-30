@@ -36,7 +36,7 @@ OWNER_CONTACT = "@Sky_lent"
 # de cambiar info". Los comandos normales de moderación (/ban, /kick, /mute,
 # /unmute, /warn, /unwarn, /admin, /unadmin) siguen funcionando igual que
 # siempre, con su propia lógica de permisos, sin pasar por este control.
-GATED_COMMANDS = {"start", "menu"}
+GATED_COMMANDS = {"start", "menu", "config"}
 
 MSG_NOT_ACTIVATED = (
     "🚫 Este grupo no tiene permisos para usar este bot.\n"
