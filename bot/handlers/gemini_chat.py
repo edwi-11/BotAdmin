@@ -20,13 +20,14 @@ Requiere GEMINI_API_KEY configurada en el .env (ver README para sacar una
 key gratis en https://aistudio.google.com/apikey). Si no está configurada,
 el trigger simplemente no hace nada (no rompe el bot).
 
-RESPALDO AUTOMÁTICO CON GROQ: si Gemini falla (por ejemplo, se acabó la
-cuota gratuita del día), y hay una GROQ_API_KEY configurada en el .env
-(gratis, sin tarjeta, en https://console.groq.com/keys), el bot reintenta
-automáticamente la misma pregunta con Groq (modelo Llama) para no quedarse
-sin responder. Esto solo aplica al chat de TEXTO; el audio ("ceo audio")
-sigue dependiendo únicamente de Gemini, ya que Groq no ofrece un TTS
-equivalente en este flujo.
+SISTEMA MULTI-IA (ver services/ai_providers.py, donde vive toda la lógica de
+proveedores y respaldo):
+  CHAT : Groq -> Cloudflare GLM-4.7-Flash -> Gemini
+  VOZ  : Gemini TTS -> Deepgram Aura-2 (Cloudflare Workers AI)
+Todos los proveedores de chat reciben exactamente el mismo prompt de personalidad,
+historial y memoria corta de la conversación. El orden se cambia con
+AI_CHAT_ORDER / AI_TTS_ORDER en el .env. Deepgram solo convierte texto en voz; la
+conversación sigue siendo de los modelos de chat.
 
 La función de audio además requiere tener `ffmpeg` instalado en el
 servidor (para convertir el audio crudo que devuelve Gemini al formato
@@ -36,20 +37,20 @@ OGG/Opus que exige Telegram para notas de voz):
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
 import re
 import tempfile
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 
-import httpx
 from telegram import Update
 from telegram.constants import ChatAction, ChatType
 from telegram.ext import ContextTypes
 
 from config import settings
 from database import Database
+from services import ai_providers
 from utils.message_log import get_previous
 
 logger = logging.getLogger(__name__)
@@ -61,9 +62,6 @@ _TRIGGER_RE = re.compile(r"^\s*ceo\b[\s,:.\-]*", re.IGNORECASE)
 # Si justo después viene la palabra "audio", el resto se convierte en nota
 # de voz en vez de responderse como texto: "ceo audio: <texto>".
 _AUDIO_RE = re.compile(r"^audio\b[\s,:.\-]*", re.IGNORECASE)
-
-_GEMINI_URL_TEMPLATE = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-_GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 _SYSTEM_PROMPT = (
     "Eres un integrante más de un grupo de Telegram, no un asistente corporativo ni "
@@ -90,12 +88,15 @@ _SYSTEM_PROMPT = (
 )
 
 # Historial de conversación en memoria, por (chat_id, user_id), para que el
-# bot pueda seguir el hilo si la misma persona le vuelve a escribir. Se
-# guardan como máximo las últimas _MAX_HISTORY_TURNS interacciones (par
-# pregunta/respuesta) por conversación, para no disparar el consumo de
-# tokens ni arrastrar contexto viejo indefinidamente.
-_MAX_HISTORY_TURNS = 8
+# bot pueda seguir el hilo si la misma persona le vuelve a escribir. Se guardan
+# como máximo las últimas settings.ai_history_turns interacciones (par
+# pregunta/respuesta) y cada mensaje se recorta, para no disparar el consumo de
+# tokens. Lo que se va descartando deja una nota mínima (sin llamar a la IA) con
+# los temas ya tratados, que se agrega al prompt de sistema de TODOS los proveedores.
+_MAX_TURN_CHARS = {"user": 700, "model": 1200}
+_MEMO_MAX_CHARS = 300
 _conversation_history: dict[tuple[int, int], list[dict[str, str]]] = {}
+_conversation_memo: dict[tuple[int, int], str] = {}
 
 
 def _get_history(chat_id: int, user_id: int) -> list[dict[str, str]]:
@@ -104,11 +105,26 @@ def _get_history(chat_id: int, user_id: int) -> list[dict[str, str]]:
 
 def _push_history(chat_id: int, user_id: int, question: str, answer: str) -> None:
     history = _get_history(chat_id, user_id)
-    history.append({"role": "user", "text": question})
-    history.append({"role": "model", "text": answer})
-    excess = len(history) - _MAX_HISTORY_TURNS * 2
+    history.append({"role": "user", "text": _clip_text(question, _MAX_TURN_CHARS["user"])})
+    history.append({"role": "model", "text": _clip_text(answer, _MAX_TURN_CHARS["model"])})
+    excess = len(history) - settings.ai_history_turns * 2
     if excess > 0:
+        dropped = history[:excess]
         del history[:excess]
+        topics = " | ".join(_clip_text(t["text"], 60) for t in dropped if t["role"] == "user")
+        if topics:
+            memo = (_conversation_memo.get((chat_id, user_id), "") + " | " + topics).strip(" |")
+            _conversation_memo[(chat_id, user_id)] = memo[-_MEMO_MAX_CHARS:]
+
+
+def _clip_text(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _system_prompt(memo: str = "") -> str:
+    if not memo:
+        return _SYSTEM_PROMPT
+    return _SYSTEM_PROMPT + "\n\nTemas que ya se habló antes con esta persona (nota breve): " + memo
 
 
 class GeminiError(Exception):
@@ -118,139 +134,42 @@ class GeminiError(Exception):
 
 
 # --------------------------------------------------------------------- #
-# Texto (chat normal)
+# Texto (chat normal) — delegado en services/ai_providers.py
 # --------------------------------------------------------------------- #
-async def _ask_gemini(prompt: str, history: list[dict[str, str]] | None = None) -> str:
-    contents = [
-        {"role": turn["role"], "parts": [{"text": turn["text"]}]}
-        for turn in (history or [])
-    ]
-    contents.append({"role": "user", "parts": [{"text": prompt}]})
-
-    payload = {
-        "system_instruction": {"parts": [{"text": _SYSTEM_PROMPT}]},
-        "contents": contents,
-        "generationConfig": {"temperature": 0.9, "maxOutputTokens": 1000},
-    }
-    url = _GEMINI_URL_TEMPLATE.format(model=settings.gemini_model)
-
-    async with httpx.AsyncClient(timeout=30) as client:
-        resp = await client.post(url, params={"key": settings.gemini_api_key}, json=payload)
-        resp.raise_for_status()
-        data = resp.json()
-
-    try:
-        candidate = data["candidates"][0]
-        parts = candidate["content"]["parts"]
-        text = "".join(p.get("text", "") for p in parts).strip()
-        if not text:
-            raise KeyError("texto vacío")
-        return text
-    except (KeyError, IndexError, TypeError) as exc:
-        finish_reason = data.get("candidates", [{}])[0].get("finishReason") if data.get("candidates") else None
-        # Gemini puede bloquear directamente el PEDIDO (ni siquiera llega a
-        # generar candidatos) por su filtro de contenido — ahí no hay
-        # "candidates" en absoluto, sino promptFeedback.blockReason. Lo
-        # distinguimos para poder avisar más claro en vez de un genérico
-        # "no pude responder".
-        block_reason = data.get("promptFeedback", {}).get("blockReason")
-        logger.warning("Respuesta inesperada de Gemini (finishReason=%s, blockReason=%s): %s", finish_reason, block_reason, data)
-        raise GeminiError("Respuesta vacía o bloqueada por Gemini", block_reason=block_reason) from exc
-
-
-async def _ask_groq(prompt: str, history: list[dict[str, str]] | None = None) -> str:
-    """Respaldo gratuito (sin tarjeta) cuando Gemini falla o se quedó sin
-    cuota. Usa la API de Groq, compatible con el formato de OpenAI."""
-    if not settings.groq_api_key:
-        raise GeminiError("Groq no está configurado (falta GROQ_API_KEY en el .env)")
-
-    messages = [{"role": "system", "content": _SYSTEM_PROMPT}]
-    for turn in (history or []):
-        role = "assistant" if turn["role"] == "model" else "user"
-        messages.append({"role": role, "content": turn["text"]})
-    messages.append({"role": "user", "content": prompt})
-
-    payload = {
-        "model": settings.groq_model,
-        "messages": messages,
-        "temperature": 0.9,
-        "max_tokens": 1000,
-    }
-    headers = {"Authorization": f"Bearer {settings.groq_api_key}"}
-
-    async with httpx.AsyncClient(timeout=30) as client:
-        resp = await client.post(_GROQ_URL, headers=headers, json=payload)
-        resp.raise_for_status()
-        data = resp.json()
-
-    try:
-        text = data["choices"][0]["message"]["content"].strip()
-        if not text:
-            raise KeyError("texto vacío")
-        return text
-    except (KeyError, IndexError, TypeError) as exc:
-        logger.warning("Respuesta inesperada de Groq: %s", data)
-        raise GeminiError("Respuesta vacía o bloqueada por Groq") from exc
-
-
-async def _ask_ai_inner(prompt: str, history: list[dict[str, str]] | None = None) -> str:
-    """Intenta responder con Gemini primero. Si falla por CUALQUIER motivo
-    (cuota agotada, error de red, respuesta bloqueada, etc.), o si Gemini
-    ni siquiera está configurado, y hay una GROQ_API_KEY configurada,
-    reintenta automáticamente con Groq antes de rendirse. Así el bot casi
-    nunca se queda "mudo" por falta de cuota."""
-    if not settings.gemini_api_key:
-        return await _ask_groq(prompt, history)
-
-    try:
-        return await _ask_gemini(prompt, history)
-    except Exception as gemini_exc:  # noqa: BLE001
-        if not settings.groq_api_key:
-            raise
-        logger.info("Gemini falló (%s), usando respaldo Groq...", gemini_exc)
-        try:
-            return await _ask_groq(prompt, history)
-        except Exception as groq_exc:  # noqa: BLE001
-            logger.warning("El respaldo de Groq también falló: %s", groq_exc)
-            raise groq_exc from gemini_exc
-
-
-# Máximo 5 consultas a la IA a la vez y 25 s de tope por consulta, para que
-# una IA lenta o caída no acumule tareas ni deje al bot esperando.
+# Máximo 5 consultas a la IA a la vez, para que una IA lenta o caída no acumule
+# tareas. El tope de tiempo de TODA la cadena de proveedores es AI_TOTAL_TIMEOUT.
 _AI_SEM = asyncio.Semaphore(5)
-_AI_TIMEOUT = 25
 
 
-async def _ask_ai(prompt: str, history: list[dict[str, str]] | None = None) -> str:
+async def _ask_ai(prompt: str, history: list[dict[str, str]] | None = None, memo: str = "") -> str:
+    """Punto único de consulta de chat (lo usan también ceo_brain y ceo_moderation).
+    Groq -> Cloudflare GLM-4.7-Flash -> Gemini, con el mismo prompt para todos."""
     async with _AI_SEM:
         try:
-            return await asyncio.wait_for(
-                _ask_ai_inner(prompt, history),
-                timeout=_AI_TIMEOUT,
+            result = await asyncio.wait_for(
+                ai_providers.chat(prompt, history, system=_system_prompt(memo)),
+                timeout=settings.ai_total_timeout,
             )
         except asyncio.TimeoutError as exc:
-            logger.warning("La IA tardó más de %s s en responder; consulta cancelada.", _AI_TIMEOUT)
+            logger.warning("La IA tardó más de %s s en responder; consulta cancelada.", settings.ai_total_timeout)
             raise GeminiError("La IA tardó demasiado en responder (timeout).") from exc
+    return result.text
 
 
 # --------------------------------------------------------------------- #
 # Audio (texto a voz)
 # --------------------------------------------------------------------- #
-def _parse_sample_rate(mime_type: str) -> int:
-    match = re.search(r"rate=(\d+)", mime_type or "")
-    return int(match.group(1)) if match else 24000
-
-
-async def _pcm_to_ogg(pcm_bytes: bytes, sample_rate: int) -> Path:
-    """Convierte audio PCM crudo (como lo entrega Gemini) a un .ogg/Opus,
-    el único formato que Telegram acepta para notas de voz (send_voice).
-    Requiere que `ffmpeg` esté instalado en el sistema."""
+async def _to_ogg(data: bytes, *, pcm_rate: int | None = None) -> Path:
+    """Convierte audio a .ogg/Opus (único formato válido para send_voice).
+    pcm_rate != None -> PCM16 mono crudo (Gemini). None -> audio con contenedor
+    (mp3/wav/ogg de Deepgram): ffmpeg detecta el formato solo.
+    Requiere `ffmpeg` instalado en el sistema."""
     out_path = Path(tempfile.gettempdir()) / f"ceo_tts_{uuid.uuid4().hex}.ogg"
+    input_args = ["-f", "s16le", "-ar", str(pcm_rate), "-ac", "1"] if pcm_rate else []
     try:
         proc = await asyncio.create_subprocess_exec(
-            "ffmpeg",
-            "-f", "s16le", "-ar", str(sample_rate), "-ac", "1", "-i", "pipe:0",
-            "-c:a", "libopus", "-b:a", "48k", "-y", str(out_path),
+            "ffmpeg", *input_args, "-i", "pipe:0",
+            "-c:a", "libopus", "-b:a", "48k", "-ac", "1", "-y", str(out_path),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
@@ -260,38 +179,27 @@ async def _pcm_to_ogg(pcm_bytes: bytes, sample_rate: int) -> Path:
             "ffmpeg no está instalado en el servidor. Instálalo con: apt install -y ffmpeg"
         ) from exc
 
-    _, stderr = await proc.communicate(input=pcm_bytes)
+    _, stderr = await proc.communicate(input=data)
     if proc.returncode != 0 or not out_path.exists():
+        out_path.unlink(missing_ok=True)
         raise GeminiError(f"ffmpeg falló al convertir el audio: {stderr.decode(errors='ignore')[:300]}")
     return out_path
 
 
 async def _generate_voice_note(text: str) -> Path:
-    payload = {
-        "contents": [{"role": "user", "parts": [{"text": text}]}],
-        "generationConfig": {
-            "responseModalities": ["AUDIO"],
-            "speechConfig": {
-                "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": settings.gemini_tts_voice}}
-            },
-        },
-    }
-    url = _GEMINI_URL_TEMPLATE.format(model=settings.gemini_tts_model)
+    """Gemini TTS primero; si falla (429, cuota, timeout, 5xx...), Deepgram Aura-2.
+    Se genera UN solo audio por solicitud."""
+    audio = await ai_providers.synthesize(text)
+    if audio.kind == "pcm16":
+        return await _to_ogg(audio.data, pcm_rate=audio.sample_rate)
+    return await _to_ogg(audio.data)
 
-    async with httpx.AsyncClient(timeout=60) as client:
-        resp = await client.post(url, params={"key": settings.gemini_api_key}, json=payload)
-        resp.raise_for_status()
-        data = resp.json()
 
-    try:
-        part = data["candidates"][0]["content"]["parts"][0]["inlineData"]
-        pcm_bytes = base64.b64decode(part["data"])
-        sample_rate = _parse_sample_rate(part.get("mimeType", ""))
-    except (KeyError, IndexError, TypeError) as exc:
-        logger.warning("Respuesta de audio inesperada de Gemini: %s", data)
-        raise GeminiError("Gemini no devolvió audio (puede haber bloqueado el texto pedido)") from exc
-
-    return await _pcm_to_ogg(pcm_bytes, sample_rate)
+# Evita generar dos audios para la misma solicitud (reentregas de Telegram, doble
+# disparo): se recuerdan los mensajes en curso y los últimos ya atendidos.
+_audio_inflight: set[tuple[int, int]] = set()
+_audio_done: "OrderedDict[tuple[int, int], None]" = OrderedDict()
+_AUDIO_DONE_MAX = 300
 
 
 async def _handle_audio_request(update: Update, context: ContextTypes.DEFAULT_TYPE, text_to_speak: str) -> None:
@@ -304,29 +212,44 @@ async def _handle_audio_request(update: Update, context: ContextTypes.DEFAULT_TY
         )
         return
 
-    try:
-        await context.bot.send_chat_action(chat.id, ChatAction.RECORD_VOICE)
-    except Exception:  # noqa: BLE001
-        pass
-
-    try:
-        ogg_path = await _generate_voice_note(text_to_speak)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Error generando audio con Gemini: %s", exc)
-        await message.reply_text("😅 No pude generar el audio ahora mismo, intenta de nuevo en un ratito.")
+    if not ai_providers.tts_available():
+        await message.reply_text("😅 La voz no está configurada todavía (falta GEMINI_API_KEY o las claves de Cloudflare).")
         return
 
+    key = (chat.id, message.message_id)
+    if key in _audio_inflight or key in _audio_done:
+        return  # ya se está generando / ya se respondió este mismo pedido
+    _audio_inflight.add(key)
+
     try:
-        with open(ogg_path, "rb") as audio_file:
-            await message.reply_voice(audio_file)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Error enviando la nota de voz: %s", exc)
-        await message.reply_text("😅 Generé el audio pero no pude enviarlo, intenta de nuevo.")
-    finally:
         try:
-            ogg_path.unlink(missing_ok=True)
-        except OSError:
+            await context.bot.send_chat_action(chat.id, ChatAction.RECORD_VOICE)
+        except Exception:  # noqa: BLE001
             pass
+
+        try:
+            ogg_path = await _generate_voice_note(text_to_speak)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("No se pudo generar el audio (Gemini + Deepgram): %s", ai_providers.redact(exc))
+            await message.reply_text("😅 No pude generar el audio ahora mismo, intenta de nuevo en un ratito.")
+            return
+
+        try:
+            with open(ogg_path, "rb") as audio_file:
+                await message.reply_voice(audio_file)
+            _audio_done[key] = None
+            while len(_audio_done) > _AUDIO_DONE_MAX:
+                _audio_done.popitem(last=False)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Error enviando la nota de voz: %s", ai_providers.redact(exc))
+            await message.reply_text("😅 Generé el audio pero no pude enviarlo, intenta de nuevo.")
+        finally:
+            try:
+                ogg_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    finally:
+        _audio_inflight.discard(key)
 
 
 # --------------------------------------------------------------------- #
@@ -342,8 +265,8 @@ async def ceo_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not match:
         return
 
-    if not settings.gemini_api_key and not settings.groq_api_key:
-        return  # función no configurada todavía (ni Gemini ni Groq): ignorar en silencio
+    if not ai_providers.chat_available() and not ai_providers.tts_available():
+        return  # función no configurada todavía (ningún proveedor con clave): ignorar en silencio
 
     db: Database = context.application.bot_data["db"]
     if not await db.is_group_activated(chat.id):
@@ -376,6 +299,7 @@ async def ceo_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     question = remainder or "Salúdame brevemente y pregúntame en qué puedes ayudar."
     user_id = update.effective_user.id if update.effective_user else 0
     history = _get_history(chat.id, user_id)
+    memo = _conversation_memo.get((chat.id, user_id), "")
 
     try:
         await context.bot.send_chat_action(chat.id, ChatAction.TYPING)
@@ -383,9 +307,9 @@ async def ceo_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         pass
 
     try:
-        answer = await _ask_ai(question, history)
+        answer = await _ask_ai(question, history, memo)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Error consultando la IA (Gemini + Groq): %s", exc)
+        logger.warning("Error consultando la IA (todos los proveedores): %s", ai_providers.redact(exc))
         await message.reply_text("😅 Se me trabó la cabeza justo ahora, intenta de nuevo en un ratito.")
         return
 
@@ -418,10 +342,10 @@ async def resumen_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await message.reply_text("Este comando se usa dentro de un grupo.")
         return
 
-    if not settings.gemini_api_key and not settings.groq_api_key:
+    if not ai_providers.chat_available():
         await message.reply_text(
-            "😅 Esta función necesita que el owner del bot configure GEMINI_API_KEY o "
-            "GROQ_API_KEY en el .env. Avisale."
+            "😅 Esta función necesita que el owner del bot configure al menos una IA "
+            "(GROQ_API_KEY, GEMINI_API_KEY o CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID) en el .env. Avisale."
         )
         return
 
@@ -459,7 +383,7 @@ async def resumen_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         block_reason = getattr(exc, "block_reason", None) or getattr(exc.__cause__, "block_reason", None)
         if block_reason:
             await message.reply_text(
-                "😅 Gemini bloqueó el resumen por su filtro de contenido "
+                "😅 La IA bloqueó el resumen por su filtro de contenido "
                 f"(motivo: {block_reason}) — probablemente algo en los mensajes recientes lo disparó. "
                 "No es un error del bot; probá con menos mensajes (/resumen 50) o más tarde."
             )
