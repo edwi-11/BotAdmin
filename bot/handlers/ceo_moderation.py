@@ -46,6 +46,7 @@ from telegram.ext import ContextTypes
 
 from config import settings
 from handlers.admin import admin_command, unadmin_command
+from services import ai_providers
 from handlers.gemini_chat import _ask_ai  # reutiliza el mismo Gemini+Groq que el chat normal
 from handlers.moderation import (
     ban_command, kick_command, mute_command, unban_command,
@@ -115,7 +116,7 @@ async def classify_moderation_intent(text: str) -> Optional[dict]:
     etc.) — quien llama debe tratar None igual que NONE (seguir con el
     chat normal), para que un error de clasificación nunca rompa la
     charla habitual con CEO."""
-    if not settings.gemini_api_key and not settings.groq_api_key:
+    if not ai_providers.chat_available():
         return None
     try:
         raw = await _ask_ai(_CLASSIFY_PROMPT.replace("__MENSAJE_A_CLASIFICAR__", text))

@@ -93,33 +93,42 @@ Bot profesional de moderación para grupos y supergrupos, construido con
    python main.py
    ```
 
-## Chat con IA ("ceo") y respaldo automático con Groq
+## Chat con IA ("ceo") — sistema multi-IA con respaldo automático
 
-Escribiendo un mensaje que empieza con "ceo" (ej. "ceo cuéntame un chiste")
-en un grupo activado, el bot responde usando IA. También soporta notas de
-voz reales con "ceo audio: <texto>".
+Escribiendo un mensaje que empieza con "ceo" (ej. "ceo cuéntame un chiste") en un
+grupo activado, el bot responde usando IA. También genera notas de voz con
+"ceo audio: <texto>". Toda la lógica de proveedores vive en
+`services/ai_providers.py`.
 
-1. Consigue una API key gratis de Gemini en
-   [aistudio.google.com/apikey](https://aistudio.google.com/apikey) y
-   agrégala a tu `.env`:
-   ```
-   GEMINI_API_KEY=tu_api_key_de_gemini
-   ```
+| Función | Prioridad 1 | Prioridad 2 | Prioridad 3 |
+|---|---|---|---|
+| Chat | Groq | Cloudflare `@cf/zai-org/glm-4.7-flash` | Gemini |
+| Voz | Gemini TTS | Deepgram Aura-2 `@cf/deepgram/aura-2-es` (Cloudflare) | — |
 
-2. **(Recomendado) Respaldo gratuito con Groq:** el free tier de Gemini
-   tiene un límite diario de solicitudes bastante ajustado. Si lo agotas,
-   en vez de que el bot se quede sin responder, puedes configurar un
-   segundo proveedor 100% gratis (sin tarjeta) como respaldo automático:
-   ```
-   GROQ_API_KEY=tu_api_key_de_groq
-   ```
-   Consíguela gratis, sin tarjeta, en
-   [console.groq.com/keys](https://console.groq.com/keys). A partir de
-   ahí, cada vez que Gemini falle (por cuota agotada o cualquier otro
-   error), el bot reintenta automáticamente la misma pregunta con Groq
-   (modelo `llama-3.3-70b-versatile` por defecto, configurable con
-   `GROQ_MODEL`) antes de darse por vencido. Esto solo aplica al chat de
-   texto; el audio ("ceo audio") sigue dependiendo únicamente de Gemini.
+Variables del `.env` (solo ahí, nunca en el código):
+```
+GROQ_API_KEY=...
+GEMINI_API_KEY=...
+CLOUDFLARE_API_TOKEN=...      # token con permiso "Workers AI"
+CLOUDFLARE_ACCOUNT_ID=...     # el mismo sirve para GLM-4.7-Flash y Deepgram
+```
+Opcionales: `AI_CHAT_ORDER=groq,cloudflare,gemini`, `AI_TTS_ORDER=gemini,deepgram`,
+`DEEPGRAM_VOICE=celeste`, `AI_MAX_OUTPUT_TOKENS=1000`, `AI_MAX_HISTORY_CHARS=5000`,
+`AI_HISTORY_TURNS=6`, `AI_CHAT_TIMEOUT=15`, `AI_TTS_TIMEOUT=45`, `AI_TOTAL_TIMEOUT=45`
+(ver `.env.example`). Los proveedores sin credenciales se omiten solos.
+
+Respaldo: cada proveedor se intenta una sola vez por solicitud. Un 429, 5xx, timeout,
+error de red o respuesta inválida pasa al siguiente; la cuota diaria agotada o un
+401/403 dejan al proveedor fuera de servicio un tiempo (hasta su próximo reinicio de
+cuota o 6 h) sin martillar la API. Si ya hubo respuesta correcta no se consulta a nadie
+más. Si todos fallan, el usuario recibe un mensaje de error controlado.
+
+Chequeo sin gastar cuota: `python scripts/test_ai_providers_offline.py`.
+
+## Chat con IA — notas antiguas
+Para Groq conviene el modelo por defecto `openai/gpt-oss-120b` (configurable con `GROQ_MODEL`).
+Claves gratuitas: [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (Gemini) y
+[console.groq.com/keys](https://console.groq.com/keys) (Groq).
 
 ## Bienvenida / Despedida / Reglamento
 
