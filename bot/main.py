@@ -79,6 +79,7 @@ from handlers.emoji import register_emoji_handlers
 from handlers.horoscopo import horoscopo_command, try_consume_pending_birthdate
 from handlers.menu import menu_callback, menu_command, try_consume_pending_input
 from handlers.miniapp import config_command, send_config_message, set_bot_username
+from handlers.global_cmds import global_command, setglobalwelcomeimg_command, setglobalwelcomebotones_command
 from miniapp.server import MiniAppServer
 from utils.message_log import track_message
 from handlers.greetings import (
@@ -154,6 +155,7 @@ from handlers.economy import (
     tragamonedas_command, transferir_command,
 )
 from handlers.antiraid import antiraid_command, on_member_removed, recuperar_command
+from handlers.mod_audit import on_member_audit
 from handlers.confessions import (
     cancelar_confesion_command, confesion_command, confesion_text_trigger,
     confession_reaction_callback, handle_confession_start_deeplink, parar_command,
@@ -655,6 +657,10 @@ def build_application() -> Application:
     # Antiraid: necesita ver TODOS los cambios de miembros (no solo los del
     # propio bot) para poder detectar expulsiones masivas y atribuirlas.
     application.add_handler(ChatMemberHandler(on_member_removed, ChatMemberHandler.CHAT_MEMBER))
+    # Registro pasivo para las estadísticas del panel (baneados/silenciados actuales y
+    # acciones nativas de admins). Grupo propio (-9): corre en paralelo con antiraid
+    # sin quitarle el update.
+    application.add_handler(ChatMemberHandler(on_member_audit, ChatMemberHandler.CHAT_MEMBER), group=-9)
     application.add_handler(CommandHandler("activar", activar_command))
     application.add_handler(CommandHandler("desactivar", desactivar_command))
 
@@ -662,6 +668,10 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("start", start_command))
     application.add_handler(CommandHandler("menu", menu_command))
     application.add_handler(CommandHandler("config", config_command))
+    # Panel Global (oculto: solo owner, solo privado, fuera de BOT_COMMANDS)
+    application.add_handler(CommandHandler("global", global_command))
+    application.add_handler(CommandHandler("setglobalwelcomeimg", setglobalwelcomeimg_command))
+    application.add_handler(CommandHandler("setglobalwelcomebotones", setglobalwelcomebotones_command))
     # Mensajes anónimos: cualquier comando en privado limpia el estado de escritura.
     application.add_handler(
         MessageHandler(filters.COMMAND & filters.ChatType.PRIVATE, anon_clear_on_command), group=-12

@@ -46,6 +46,7 @@ from database import DEFAULT_GOODBYE_TEXT, DEFAULT_RULES_TEXT, DEFAULT_WELCOME_T
 from handlers.federations import enforce_fed_ban_on_join
 from handlers.recurring import MEDIA_LABELS, _extract_content
 from utils.entities import build_inline_keyboard, buttons_to_json, describe_buttons, json_to_buttons, parse_buttons_text
+from utils import global_store
 from utils.formatting import error, escape_md, render_template, success
 from utils.permissions import check_executor_is_admin
 
@@ -400,6 +401,56 @@ async def welcomeclean_command(update: Update, context: ContextTypes.DEFAULT_TYP
 # --------------------------------------------------------------------- #
 # Detección automática de ingresos / salidas
 # --------------------------------------------------------------------- #
+async def _global_welcome_for(context: ContextTypes.DEFAULT_TYPE, chat, users, check_fed: bool) -> None:
+    """Bienvenida GLOBAL (Panel Global del owner). Es independiente de la bienvenida del
+    grupo: se envía además de ella, con su propio texto/adjunto/botones y su propio
+    auto-borrado. Nunca lanza excepciones: si falla, la bienvenida del grupo no se afecta."""
+    try:
+        db = _get_db(context)
+        cfg = await global_store.get_all(db.conn)
+        if not cfg["g_welcome_enabled"] or chat.id in await global_store.get_excluded(db.conn):
+            return
+        users = [u for u in users if not (u.is_bot and u.id == context.bot.id)]
+        if not users:
+            return
+        if check_fed:
+            users = [u for u in users if not await enforce_fed_ban_on_join(context, chat.id, u.id)]
+            if not users:
+                return
+        from types import SimpleNamespace
+        cfg_obj = SimpleNamespace(
+            welcome_buttons=cfg["g_welcome_buttons"] or "[]",
+            welcome_content_type=cfg["g_welcome_content_type"] or "text",
+            welcome_file_id=cfg["g_welcome_file_id"] or None,
+        )
+        send_to = cfg["g_welcome_send_to"]
+        if cfg["g_welcome_clean"] and send_to in ("group", "both"):
+            previous_id = context.chat_data.get("last_global_welcome_msg_id")
+            if previous_id:
+                try:
+                    await context.bot.delete_message(chat.id, previous_id)
+                except TelegramError:
+                    pass
+        for u in users:
+            text = render_template(cfg["g_welcome_text"], user_id=u.id, first_name=u.first_name,
+                                   username=u.username, group_title=chat.title)
+            if send_to in ("group", "both"):
+                try:
+                    sent = await _send_welcome_message(context, chat.id, cfg_obj, text)
+                    if cfg["g_welcome_clean"]:
+                        context.chat_data["last_global_welcome_msg_id"] = sent.message_id
+                except TelegramError as exc:
+                    logger.warning("No se pudo enviar la bienvenida global en %s: %s", chat.id, exc)
+            if send_to in ("private", "both"):
+                try:
+                    await _send_welcome_message(context, u.id, cfg_obj, text)
+                    await db.set_dm_ok(u.id, True)
+                except TelegramError as exc:
+                    logger.info("No pude mandar la bienvenida global por privado a %s: %s", u.id, exc)
+    except Exception:  # noqa: BLE001
+        logger.exception("Error en la bienvenida global")
+
+
 async def on_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     chat = update.effective_chat
@@ -407,7 +458,10 @@ async def on_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     settings = await db.get_group_settings(chat.id)
     if not settings.welcome_enabled:
+        # Aunque la bienvenida del grupo esté apagada, la global (si está activa) sigue funcionando.
+        await _global_welcome_for(context, chat, message.new_chat_members, check_fed=True)
         return
+    welcomed_users = []
 
     # Si "clean_welcome" está activo, borramos el aviso de bienvenida anterior
     # (guardado en chat_data, aislado automáticamente por chat por PTB).
@@ -433,6 +487,7 @@ async def on_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             continue
 
         await db.upsert_user(new_user.id, new_user.username, new_user.first_name)
+        welcomed_users.append(new_user)
         text = render_template(
             settings.welcome_text, user_id=new_user.id, first_name=new_user.first_name,
             username=new_user.username, group_title=chat.title,
@@ -459,6 +514,8 @@ async def on_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 # nadie en esa situación (no hay forma de saltarse esto).
                 logger.info("No pude mandar bienvenida privada a %s en %s: %s", new_user.id, chat.id, exc)
                 await db.set_dm_ok(new_user.id, False)
+
+    await _global_welcome_for(context, chat, welcomed_users, check_fed=False)
 
     # Nota: si la bienvenida es solo por privado (send_to="private") y el
     # DM falla porque el usuario nunca abrió un chat con el bot, NO se

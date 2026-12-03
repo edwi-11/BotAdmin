@@ -66,6 +66,17 @@ textarea{width:100%;min-height:150px;resize:vertical}
 .modal div{background:#fff;border-radius:22px;padding:20px;max-width:340px;width:100%}.modal p{margin:0 0 6px}
 .center{text-align:center;color:var(--mut);padding:40px 10px}
 .spin{width:34px;height:34px;border:4px solid #dfe6f7;border-top-color:var(--az);border-radius:50%;animation:sp .8s linear infinite;margin:0 auto 10px}@keyframes sp{to{transform:rotate(360deg)}}
+input[type=password]{font:inherit;color:var(--ink);background:#f6f8fe;border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;outline:0;max-width:100%}
+input[type=password]:focus{border-color:var(--ae)}
+.tabs{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 12px;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}
+.tb{border:0;background:#fff;color:var(--mut);font:inherit;font-size:13px;font-weight:700;padding:8px 14px;border-radius:99px;white-space:nowrap;box-shadow:var(--sh);cursor:pointer}.tb.act{background:var(--grad);color:#fff}
+.bars{display:flex;align-items:flex-end;gap:3px;height:110px;margin-top:10px}.bars i{flex:1;background:var(--grad);border-radius:5px 5px 2px 2px;min-height:2px}
+.axis{display:flex;justify-content:space-between;color:var(--mut);font-size:11px;margin-top:4px}
+.big{font-size:30px;font-weight:800;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hi{display:flex;gap:10px;padding:11px 0;border-bottom:1px solid var(--line)}.hi:last-child{border:0}.hi .ic2{font-size:20px}
+.tag{font-size:10px;font-weight:700;padding:2px 7px;border-radius:99px;background:#eef2fc;color:var(--az)}
+.lnk{color:var(--az);font-weight:700;cursor:pointer}
+.rk{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}.rk:last-child{border:0}.rk .n{font-weight:800;color:var(--az);min-width:34px;text-align:right}
 </style>
 </head>
 <body>
@@ -77,17 +88,22 @@ if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor('#2458D8'); tg.setBac
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-const S = { me: null, groups: [], gid: null, st: null, view: 'home', stack: [], avatars: {} };
+const S = { me: null, groups: [], gid: null, st: null, view: 'home', stack: [], avatars: {}, gtoken: null,
+  gl: { on: false, tab: 'stats', gid: null, groups: [], cfg: null, has: false },
+  sx: { tab: 'msgs', window: 'day', action: '', hist: [], more: false, q: '', res: null, uid: null, seq: 0 } };
 
 // ---------------- API ----------------
 async function api(path, body) {
   const r = await fetch('/api' + path, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: { 'X-Telegram-Init-Data': tg ? tg.initData : '', 'Content-Type': 'application/json' },
+    headers: { 'X-Telegram-Init-Data': tg ? tg.initData : '', 'Content-Type': 'application/json', ...(S.gtoken && path.startsWith('/global/') ? { 'X-Global-Token': S.gtoken } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || 'Error ' + r.status);
+  if (!r.ok) {
+    if (r.status === 401 && path.startsWith('/global/') && !/^\/global\/(login|setup|status)/.test(path)) S.gtoken = null;  // sesión global caducada
+    throw new Error(j.error || 'Error ' + r.status);
+  }
   return j;
 }
 let tt; function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : ''); clearTimeout(tt); tt = setTimeout(() => t.className = '', 2000); }
@@ -215,7 +231,7 @@ const PAGES = {
 
 // ---------------- Vistas ----------------
 const heroHtml = (title, sub, back) => `<div class="hero"><div class="hero-top">${back ? '<button class="back" data-back>‹</button>' : ''}<img src="/logo.png" alt="CEO"><div><h1>${title}</h1><p>${sub}</p></div></div></div>`;
-const navHtml = () => `<nav class="nav">${[['home', '🏠', 'Inicio'], ['groups', '👥', 'Grupos'], ['panel', '⚙️', 'Ajustes']].map(([v, i, l]) =>
+const navHtml = () => `<nav class="nav">${[['home', '🏠', 'Inicio'], ['stats', '📊', 'Stats'], ['groups', '👥', 'Grupos'], ['panel', '⚙️', 'Ajustes']].map(([v, i, l]) =>
   `<button data-nav="${v}" class="${(S.view === v || (v === 'panel' && catById(S.view))) ? 'act' : ''}"><span>${i}</span>${l}</button>`).join('')}</nav>`;
 const curGroup = () => S.groups.find(g => g.id === S.gid);
 
@@ -250,21 +266,217 @@ function vCat() {
 
 function render(keepScroll) {
   const y = window.scrollY;
-  const html = S.view === 'home' ? vHome() : S.view === 'groups' ? vGroups() : S.view === 'panel' ? vPanel() : vCat();
-  $('#app').innerHTML = html + navHtml();
+  const html = S.view === 'home' ? vHome() : S.view === 'groups' ? vGroups() : S.view === 'panel' ? vPanel() : S.view === 'stats' ? vStats() : S.view === 'gl' ? vGl() : vCat();
+  $('#app').innerHTML = html + (S.view === 'gl' ? '' : navHtml());
   fillAvatars(); bind();
   if (keepScroll) window.scrollTo(0, y); else window.scrollTo(0, 0);
-  if (tg) { S.view !== 'home' && S.view !== 'groups' && S.view !== 'panel' ? tg.BackButton.show() : tg.BackButton.hide(); }
+  if (tg) { ['home', 'groups', 'panel', 'stats'].includes(S.view) ? tg.BackButton.hide() : tg.BackButton.show(); }
+  if ($('#sx')) sxLoad();
 }
 function go(view) { S.view = view; render(); }
+
+// ---------------- Estadísticas (grupo y Panel Global comparten este bloque) ----------------
+const WIN = [['1h', '1 h'], ['6h', '6 h'], ['12h', '12 h'], ['day', 'Día'], ['week', 'Semana'], ['month', 'Mes'], ['year', 'Año']];
+const ACT = { ban: ['🔨', 'Baneo'], unban: ['🕊️', 'Desbaneo'], mute: ['🔇', 'Silencio'], unmute: ['🔊', 'Quitar silencio'], kick: ['👢', 'Expulsión'],
+  warn: ['⚠️', 'Advertencia'], unwarn: ['✅', 'Quitar advertencia'], admin: ['⭐', 'Nuevo admin'], unadmin: ['⬇️', 'Quitar admin'], filtro_palabras: ['🚫', 'Filtro de palabras'], other: ['🛠️', 'Otras'] };
+const SXTABS = [['msgs', '💬', 'Mensajes'], ['admins', '🛡️', 'Admins'], ['hist', '📜', 'Historial'], ['top', '🏆', 'Rankings'], ['users', '🔎', 'Usuarios']];
+const fmtN = n => Number(n || 0).toLocaleString('es');
+const fmtDate = ts => new Date(ts * 1000).toLocaleString('es', { dateStyle: 'short', timeStyle: 'short' });
+const fmtUntil = t => t ? 'hasta ' + fmtDate(t) : 'permanente';
+const gTitle = id => (S.gl.groups.find(g => g.id === id) || {}).title || String(id);
+const userLink = (id, name) => id ? `<span class="lnk" data-user="${id}">${esc(name || id)}</span>` : esc(name || '—');
+const sapi = (action, body = {}) => S.gl.on ? gcall('/global/stats/' + action, { ...body, gid: S.gl.gid }) : api(`/group/${S.gid}/${action}`, body);
+const sxShell = () => `<div class="tabs">${SXTABS.map(([v, i, l]) => `<button class="tb ${S.sx.tab === v ? 'act' : ''}" data-sxtab="${v}">${i} ${l}</button>`).join('')}</div><div id="sx"></div>`;
+const winPills = all => `<div class="tabs">${[...(all ? [['all', 'Todo']] : []), ...WIN].map(([v, l]) => `<button class="tb ${S.sx.window === v ? 'act' : ''}" data-win="${v}">${l}</button>`).join('')}</div>`;
+
+function fillSeries(sel) {
+  const now = Math.floor(Date.now() / 1000), m = Object.fromEntries(sel.series.map(p => [p.ts, p.n]));
+  const cnt = { '1h': 1, '6h': 6, '12h': 12, day: 24, week: 7, month: 30, year: 13 }[sel.window], out = [];
+  if (sel.unit === 'month') { const d = new Date(); let y = d.getUTCFullYear(), mo = d.getUTCMonth(); for (let i = 0; i < cnt; i++) { out.unshift({ ts: Date.UTC(y, mo, 1) / 1000, n: 0 }); mo--; if (mo < 0) { mo = 11; y--; } } }
+  else { const step = sel.unit === 'hour' ? 3600 : 86400, last = now - now % step; for (let i = cnt - 1; i >= 0; i--) out.push({ ts: last - i * step, n: 0 }); }
+  out.forEach(p => p.n = m[p.ts] || 0); return out;
+}
+const bucketLabel = (unit, ts) => unit === 'hour' ? new Date(ts * 1000).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })
+  : unit === 'day' ? new Date(ts * 1000).toLocaleDateString('es', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+  : new Date(ts * 1000).toLocaleDateString('es', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+
+function histItemHtml(h) {
+  const a = ACT[h.action] || ['🛠️', h.action];
+  const who = userLink(h.actor_id, h.actor_name), to = h.target_id ? userLink(h.target_id, h.target_name) : '';
+  return `<div class="hi"><div class="ic2">${a[0]}</div><div style="flex:1;min-width:0"><b>${esc(a[1])}</b> <span class="tag">${h.src === 'bot' ? '🤖 Bot' : '📱 Telegram'}</span><br>
+  <small class="sub">${who}${to ? ' → ' + to : ''}${h.until_ts ? ' · ' + fmtUntil(h.until_ts) : ''}${S.gl.on && !S.gl.gid && h.group_name ? ' · ' + esc(h.group_name) : ''}</small>
+  ${h.reason ? `<br><small class="sub">📝 ${esc(h.reason)}</small>` : ''}<br><small class="sub">${fmtDate(h.created_at)}</small></div></div>`;
+}
+function histHtml() {
+  const opts = [['', 'Todas las acciones'], ...Object.entries(ACT).map(([k, v]) => [k, v[0] + ' ' + v[1]])];
+  return `<div class="card"><select id="sxact" style="width:100%">${opts.map(([v, l]) => `<option value="${v}" ${S.sx.action === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+  <p class="sub" style="margin:8px 0 0">🤖 Bot = comandos del bot y acciones automáticas · 📱 Telegram = acciones hechas con las opciones nativas de Telegram.</p></div>
+  <div class="card">${S.sx.hist.length ? S.sx.hist.map(histItemHtml).join('') : '<div class="center" style="padding:20px">Sin acciones registradas.</div>'}
+  ${S.sx.more ? '<div class="btns"><button class="btn ghost" style="width:100%" data-more>Cargar más</button></div>' : ''}</div>`;
+}
+
+const SX = {
+  async msgs() {
+    const [ov, ms] = await Promise.all([sapi('overview'), sapi('messages', { window: S.sx.window })]);
+    const o = ov.overview, sel = ms.selected, ser = fillSeries(sel), mx = Math.max(1, ...ser.map(p => p.n));
+    const stat = (n, l) => `<div class="stat"><b>${fmtN(n)}</b><span>${l}</span></div>`;
+    return `<div class="card"><div class="stats">${stat(o.users, 'Usuarios')}${stat(o.messages_total, 'Mensajes (total)')}${stat(o.actions_24h, 'Acciones 24 h')}</div>
+      <div class="stats" style="margin-top:10px">${stat(o.banned_now, 'Baneados')}${stat(o.muted_now, 'Silenciados')}${stat(o.reports_pending, 'Reportes pend.')}</div></div>
+      ${winPills()}<div class="card"><div class="big">${fmtN(sel.total)}</div><small class="sub">mensajes en el periodo</small>
+      <div class="bars">${ser.map(p => `<i style="height:${Math.max(2, Math.round(p.n / mx * 100))}%" title="${fmtN(p.n)}"></i>`).join('')}</div>
+      <div class="axis"><span>${bucketLabel(sel.unit, ser[0].ts)}</span><span>${bucketLabel(sel.unit, ser[ser.length - 1].ts)}</span></div></div>
+      <div class="card"><h3>Mensajes por periodo</h3><div class="stats">${WIN.map(([w, l]) => stat(ms.totals[w], l)).join('')}</div>
+      <p class="sub" style="margin:10px 0 0">El conteo por horas se guarda desde que se activó este registro; precisión de ±1 h en el borde del periodo.</p></div>
+      ${ms.top_groups ? `<div class="card"><h3>Grupos más activos</h3>${ms.top_groups.length ? ms.top_groups.map(g => `<div class="rk"><div style="flex:1">${esc(g.title)}</div><div class="n">${fmtN(g.n)}</div></div>`).join('') : '<p class="sub">Sin datos.</p>'}</div>` : ''}`;
+  },
+  async admins() {
+    const r = (await sapi('admins', { window: S.sx.window })).admins;
+    return winPills() + (r.length ? r.map(a => `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><b>${userLink(a.id, a.name)}</b><span class="pill">${fmtN(a.total)} acciones</span></div>
+      <small class="sub">🤖 ${fmtN(a.bot)} con el bot · 📱 ${fmtN(a.telegram)} en Telegram</small>
+      <div class="chips">${Object.entries(a.by).map(([k, n]) => `<span class="chip" style="padding:6px 12px">${(ACT[k] || ACT.other)[0]} ${esc((ACT[k] || ['', k])[1])}: <b>${n}</b></span>`).join('')}</div></div>`).join('')
+      : '<div class="card center">Ningún administrador realizó acciones en este periodo.</div>');
+  },
+  async hist() { const r = await sapi('history', { action: S.sx.action || null, offset: 0 }); S.sx.hist = r.items; S.sx.more = r.more; return histHtml(); },
+  async top() {
+    const r = await sapi('top', { window: S.sx.window });
+    const list = (rows, unit) => rows.length ? rows.map((u, i) => `<div class="rk"><span>${i + 1}.</span><div style="flex:1">${userLink(u.id, u.name)}${u.username ? ` <small class="sub">@${esc(u.username)}</small>` : ''}</div><div class="n">${fmtN(u.n)} ${unit}</div></div>`).join('') : '<p class="sub">Sin datos.</p>';
+    return `${winPills(true)}<div class="card"><h3>📢 Quienes más reportan</h3>${list(r.reporters, '')}</div><div class="card"><h3>❗ Más advertencias (actuales)</h3>${list(r.warned, '')}</div>`;
+  },
+  async users() {
+    if (S.sx.uid) return await userCardHtml();
+    const res = S.sx.res;
+    return `<div class="card"><h3>Buscar usuario</h3><p class="sub">Por nombre, @usuario o ID numérico.</p><div style="display:flex;gap:8px"><input type="text" id="sxq" value="${esc(S.sx.q)}" placeholder="Nombre o ID" style="flex:1"><button class="btn" id="sxgo">Buscar</button></div></div>
+      ${res ? (res.length ? `<div class="card">${res.map(u => `<div class="rk"><div style="flex:1"><span class="lnk" data-user="${u.id}">${esc(u.name || 'Sin nombre')}</span><br><small class="sub">${u.username ? '@' + esc(u.username) + ' · ' : ''}ID ${u.id}</small></div>›</div>`).join('')}</div>` : '<div class="card center">Sin resultados.</div>') : ''}`;
+  },
+};
+async function userCardHtml() {
+  const c = await sapi('user', { uid: S.sx.uid });
+  const stat = (n, l) => `<div class="stat"><b>${fmtN(n)}</b><span>${l}</span></div>`;
+  const sts = c.states.map(s => `<div class="note">${s.status === 'banned' ? '🔨 Baneado' : '🔇 Silenciado'} · ${fmtUntil(s.until_ts)}${S.gl.on && !S.gl.gid ? ' · ' + esc(gTitle(s.group_id)) : ''} · por ${esc(s.actor_name || '—')}${s.actor_is_bot ? ' (bot)' : ''}</div>`).join('');
+  return `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div style="min-width:0"><h3 style="margin:0">${esc(c.name || 'Usuario sin datos')}</h3><small class="sub">${c.username ? '@' + esc(c.username) + ' · ' : ''}ID ${c.id}</small></div><button class="btn ghost sm" data-usersback>‹ Buscar</button></div>
+    <div class="stats" style="margin-top:12px">${stat(c.messages, 'Mensajes')}${stat(c.warnings, 'Advertencias')}${stat(c.actions_done, 'Acciones como admin')}</div>
+    <div class="stats" style="margin-top:10px">${stat(c.reports_made, 'Reportes hechos')}${stat(c.reports_received, 'Reportes recibidos')}${stat(c.history.length, 'Sanciones/eventos')}</div>
+    ${c.last_message ? `<p class="sub" style="margin:10px 0 0">Último mensaje: ${fmtDate(c.last_message)}</p>` : ''}</div>${sts}
+    <div class="card"><h3>Historial de moderación</h3>${c.history.length ? c.history.map(histItemHtml).join('') : '<p class="sub">Sin acciones registradas contra este usuario.</p>'}${c.history_more ? '<p class="sub">Mostrando las 50 más recientes.</p>' : ''}</div>`;
+}
+
+async function sxLoad() {
+  const box = $('#sx'); if (!box) return;
+  const my = ++S.sx.seq;
+  box.innerHTML = '<div class="center"><div class="spin"></div></div>';
+  try { const html = await SX[S.sx.tab](); if (my !== S.sx.seq) return; box.innerHTML = html; bindSx(); }
+  catch (e) { if (my === S.sx.seq && $('#sx')) $('#sx').innerHTML = `<div class="card center">${esc(e.message)}</div>`; }
+}
+function openUser(id) { S.sx.uid = id; S.sx.tab = 'users'; if (S.sx.window === 'all') S.sx.window = 'day'; render(); }
+function bindSx() {
+  const q = (sel, fn) => document.querySelectorAll(sel).forEach(fn);
+  q('#sx [data-win]', e => e.onclick = () => { S.sx.window = e.dataset.win; sxLoad(); });
+  q('#sx [data-user]', e => e.onclick = () => openUser(+e.dataset.user));
+  q('#sx [data-usersback]', e => e.onclick = () => { S.sx.uid = null; sxLoad(); });
+  const act = $('#sxact'); if (act) act.onchange = () => { S.sx.action = act.value; sxLoad(); };
+  q('#sx [data-more]', e => e.onclick = async () => {
+    try { const r = await sapi('history', { action: S.sx.action || null, offset: S.sx.hist.length }); S.sx.hist.push(...r.items); S.sx.more = r.more; $('#sx').innerHTML = histHtml(); bindSx(); }
+    catch (er) { toast(er.message, true); }
+  });
+  const go_ = async () => { S.sx.q = $('#sxq').value.trim(); if (!S.sx.q) return; try { S.sx.res = (await sapi('search', { q: S.sx.q })).users; sxLoad(); } catch (er) { toast(er.message, true); } };
+  const b = $('#sxgo'); if (b) { b.onclick = go_; $('#sxq').onkeydown = ev => { if (ev.key === 'Enter') go_(); }; }
+}
+
+function vStats() {
+  const g = curGroup();
+  if (!g) return heroHtml('Estadísticas', 'Selecciona un grupo') + '<main><div class="card center">Primero elige un grupo.<div class="btns" style="justify-content:center"><button class="btn" data-nav="groups">Elegir grupo</button></div></div></main>';
+  return heroHtml('📊 ' + esc(g.title), 'Estadísticas y moderación') + `<main>${sxShell()}</main>`;
+}
+
+// ---------------- Panel Global (solo owner) ----------------
+async function gcall(path, body) {
+  try { return await api(path, body); }
+  catch (e) { if (S.gtoken === null && S.gl.on && S.view === 'gl') { toast(e.message, true); glEnter(); } throw e; }
+}
+let logoTaps = [];
+function tapLogo() {
+  if (!S.me || !S.me.is_owner) return;       // para cualquier otra persona no pasa nada
+  const n = Date.now(); logoTaps = logoTaps.filter(t => n - t < 4000); logoTaps.push(n);
+  if (logoTaps.length >= 7) { logoTaps = []; try { tg && tg.HapticFeedback.impactOccurred('medium'); } catch (e) {} glEnter(); }
+}
+async function glEnter() {
+  S.gl.on = true; S.gl.gid = null; S.sx.uid = null; S.sx.res = null; S.view = 'gl';
+  try {
+    const st = await api('/global/status', {});
+    S.gl.has = st.has_password;
+    if (st.unlocked && S.gtoken) await glLoad(); else S.gtoken = null;
+  } catch (e) { toast(e.message, true); S.gl.on = false; S.view = 'home'; }
+  render();
+}
+async function glLoad() { S.gl.groups = (await api('/global/groups', {})).groups; S.gl.cfg = await api('/global/config', {}); }
+function glLeave() { S.gtoken = null; S.gl.on = false; S.gl.gid = null; S.sx.uid = null; S.sx.res = null; S.view = 'home'; render(); }
+async function gset(key, value) { try { S.gl.cfg = await gcall('/global/config/set', { key, value }); toast('✅ Guardado'); } catch (e) { toast(e.message, true); } render(true); }
+
+function vGl() {
+  if (!S.gtoken) {
+    const setup = !S.gl.has;
+    return heroHtml('Panel Global', 'Acceso exclusivo del propietario', true) + `<main><div class="card"><h3>${setup ? '🔐 Crea tu contraseña global' : '🔐 Inicia sesión'}</h3>
+      <p class="sub">${setup ? 'Mínimo 8 caracteres. Solo tú la conocerás; se guarda cifrada.' : 'Introduce tu contraseña global.'}</p>
+      <input type="password" id="glpw" autocomplete="current-password" placeholder="Contraseña" style="width:100%;margin-bottom:8px">
+      ${setup ? '<input type="password" id="glpw2" placeholder="Repite la contraseña" style="width:100%">' : ''}
+      <div class="btns"><button class="btn" id="glgo">${setup ? 'Crear y entrar' : 'Entrar'}</button></div></div></main>`;
+  }
+  const c = S.gl.cfg, tabs = [['stats', '📊 Estadísticas'], ['cfg', '⚙️ Configuración'], ['sec', '🔐 Seguridad']];
+  let body = '';
+  if (S.gl.tab === 'stats') {
+    body = `<div class="card"><select id="glgid" style="width:100%"><option value="">🌐 Todos los grupos</option>${S.gl.groups.map(g => `<option value="${g.id}" ${S.gl.gid === g.id ? 'selected' : ''}>${esc(g.title)}</option>`).join('')}</select></div>${sxShell()}`;
+  } else if (S.gl.tab === 'cfg') {
+    const tg_ = (k, l, d) => `<div class="row"><div class="t"><b>${l}</b>${d ? `<small>${d}</small>` : ''}</div><label class="sw"><input type="checkbox" data-gt="${k}" ${c[k] ? 'checked' : ''}><i></i></label></div>`;
+    body = `<div class="note">La bienvenida global funciona <b>además</b> de la bienvenida de cada grupo (incluso si el grupo tiene la suya apagada). Esta configuración no modifica los ajustes de ningún grupo.</div>
+      <div class="card">${tg_('g_welcome_enabled', 'Bienvenida global activa')}
+      <div class="row"><div class="t"><b>Enviar a</b></div><select data-gs="g_welcome_send_to">${[['group', 'Grupo'], ['private', 'Privado'], ['both', 'Ambos']].map(([v, l]) => `<option value="${v}" ${c.g_welcome_send_to === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      ${tg_('g_welcome_clean', 'Borrar la bienvenida global anterior')}</div>
+      <div class="card"><h3>✏️ Texto de la bienvenida global</h3><p class="sub">Variables: {mention} {name} {username} {id} {group}</p><textarea id="gta" maxlength="4000">${esc(c.g_welcome_text)}</textarea>
+      <div class="btns"><button class="btn" data-gsavetext>Guardar</button></div></div>
+      <div class="card"><p class="sub" style="margin:0">🖼 Adjunto: <b>${c.media ? 'Sí' : 'Ninguno'}</b> · 🔘 Botones: <b>${c.buttons}</b><br>Se cambian desde el privado del bot: /setglobalwelcomeimg (respondiendo a una foto/video/GIF) y /setglobalwelcomebotones.</p></div>
+      <div class="card"><h3>Grupos que reciben la bienvenida global</h3><p class="sub">Desactiva los grupos que quieras excluir.</p>${c.groups.length ? c.groups.map(g => `<div class="row"><div class="t"><b>${esc(g.title)}</b></div><label class="sw"><input type="checkbox" data-gx="${g.id}" ${g.excluded ? '' : 'checked'}><i></i></label></div>`).join('') : '<p class="sub">No hay grupos.</p>'}</div>`;
+  } else {
+    body = `<div class="card"><h3>Cambiar contraseña global</h3><input type="password" id="glold" placeholder="Contraseña actual" style="width:100%;margin-bottom:8px"><input type="password" id="glnew" placeholder="Nueva contraseña (mín. 8)" style="width:100%;margin-bottom:8px"><input type="password" id="glnew2" placeholder="Repite la nueva contraseña" style="width:100%">
+      <div class="btns"><button class="btn" id="glchg">Cambiar</button></div></div>
+      <div class="card"><h3>Sesión</h3><p class="sub">La sesión caduca a los 30 minutos y se cierra al salir del panel.</p><div class="btns"><button class="btn danger" id="gllogout">Cerrar sesión</button></div></div>`;
+  }
+  return heroHtml('🌐 Panel Global', 'Todos los grupos · solo owner', true) + `<main><div class="tabs">${tabs.map(([v, l]) => `<button class="tb ${S.gl.tab === v ? 'act' : ''}" data-gtab="${v}">${l}</button>`).join('')}</div>${body}</main>`;
+}
+
+function bindExtra() {
+  const q = (sel, fn) => document.querySelectorAll(sel).forEach(fn);
+  q('.hero img', e => e.onclick = tapLogo);
+  q('[data-sxtab]', e => e.onclick = () => { S.sx.tab = e.dataset.sxtab; if (S.sx.tab !== 'top' && S.sx.window === 'all') S.sx.window = 'day'; if (S.sx.tab !== 'users') S.sx.uid = null; render(true); });
+  q('[data-gtab]', e => e.onclick = () => { S.gl.tab = e.dataset.gtab; render(); });
+  const gid = $('#glgid'); if (gid) gid.onchange = () => { S.gl.gid = gid.value ? Number(gid.value) : null; S.sx.uid = null; S.sx.res = null; sxLoad(); };
+  q('[data-gt]', e => e.onchange = () => gset(e.dataset.gt, e.checked));
+  q('[data-gs]', e => e.onchange = () => gset(e.dataset.gs, e.value));
+  q('[data-gsavetext]', e => e.onclick = () => gset('g_welcome_text', $('#gta').value));
+  q('[data-gx]', e => e.onchange = async () => { try { S.gl.cfg = await gcall('/global/config/exclude', { group_id: +e.dataset.gx, excluded: !e.checked }); toast('✅ Guardado'); } catch (er) { toast(er.message, true); } render(true); });
+  const go_ = $('#glgo');
+  if (go_) go_.onclick = async () => {
+    const pw = $('#glpw').value;
+    if (!S.gl.has && pw !== $('#glpw2').value) return toast('Las contraseñas no coinciden', true);
+    try { const r = await api(S.gl.has ? '/global/login' : '/global/setup', { password: pw }); S.gtoken = r.token; S.gl.has = true; S.gl.tab = 'stats'; await glLoad(); render(); }
+    catch (e) { toast(e.message, true); $('#glpw').value = ''; }
+  };
+  const pwEl = $('#glpw'); if (pwEl) pwEl.onkeydown = ev => { if (ev.key === 'Enter' && S.gl.has) go_.click(); };
+  const chg = $('#glchg');
+  if (chg) chg.onclick = async () => {
+    if ($('#glnew').value !== $('#glnew2').value) return toast('Las contraseñas nuevas no coinciden', true);
+    try { const r = await gcall('/global/password', { old: $('#glold').value, new: $('#glnew').value }); S.gtoken = r.token; toast('✅ Contraseña actualizada'); render(); }
+    catch (e) { toast(e.message, true); }
+  };
+  const lo = $('#gllogout'); if (lo) lo.onclick = glLeave;
+}
 
 // ---------------- Eventos ----------------
 function bind() {
   const q = (sel, fn) => document.querySelectorAll(sel).forEach(fn);
   q('[data-nav]', e => e.onclick = () => go(e.dataset.nav));
-  q('[data-back]', e => e.onclick = () => go('panel'));
+  q('[data-back]', e => e.onclick = () => S.view === 'gl' ? glLeave() : go('panel'));
   q('[data-cat]', e => e.onclick = () => { const c = catById(e.dataset.cat); if (c.soon) return toast('Esta función aún no está disponible'); if (!S.gid) return go('groups'); go(c.id); });
-  q('[data-pick]', e => e.onclick = async () => { S.gid = Number(e.dataset.pick); try { await loadState(); go('panel'); } catch (er) { toast(er.message, true); } });
+  q('[data-pick]', e => e.onclick = async () => { S.gid = Number(e.dataset.pick); S.sx.uid = null; S.sx.res = null; try { await loadState(); go('panel'); } catch (er) { toast(er.message, true); } });
   q('[data-refresh]', e => e.onclick = async () => { try { S.groups = (await api('/groups', { refresh: true })).groups; render(); } catch (er) { toast(er.message, true); } });
   q('[data-tg]', e => e.onchange = () => save(e.dataset.tg, e.checked));
   q('[data-sel]', e => e.onchange = () => { const k = e.dataset.sel; const v = /seconds$/.test(k) ? Number(e.value) : e.value; save(k, v); });
@@ -280,8 +492,9 @@ function bind() {
   });
   const t = $('#cltime'); if (t) t.onchange = () => { const [h, m] = t.value.split(':').map(Number); if (!isNaN(h)) act('cleaner', { op: 'time', hour: h, minute: m }); };
   const f = $('#clfreq'); if (f) f.onchange = () => act('cleaner', { op: 'freq', interval: +f.value });
+  bindExtra();
 }
-if (tg) tg.BackButton.onClick(() => go('panel'));
+if (tg) tg.BackButton.onClick(() => S.view === 'gl' ? glLeave() : go('panel'));
 
 // ---------------- Inicio ----------------
 (async function init() {
@@ -290,6 +503,7 @@ if (tg) tg.BackButton.onClick(() => go('panel'));
     S.groups = (await api('/groups', {})).groups;
     if (S.groups.length) { S.gid = S.groups[0].id; try { await loadState(); } catch (e) {} }
     render();
+    if (location.hash === '#global' && S.me.is_owner) { history.replaceState(null, '', location.pathname); glEnter(); }
   } catch (e) {
     $('#app').innerHTML = `<div class="center" style="padding-top:120px"><img src="/logo.png" width="90"><h3>No se pudo abrir el panel</h3><p>${esc(e.message)}</p></div>`;
   }

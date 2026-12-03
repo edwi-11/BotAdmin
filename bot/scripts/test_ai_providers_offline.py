@@ -190,6 +190,20 @@ async def main():
     check("voz inválida -> celeste", CALLS[-1]["json"]["speaker"] == "celeste")
     check("texto <= 1900", len(CALLS[-1]["json"]["text"]) <= 1900)
 
+    print("Voz: lista de voces que varía")
+    object.__setattr__(settings, "deepgram_voice", "nestor, sirio ,voz_mala,javier")
+    object.__setattr__(settings, "gemini_tts_voice", "Charon,Orus,Fenrir")
+    check("deepgram: solo válidas y varía", {ai.deepgram_voice() for _ in range(80)} == {"nestor", "sirio", "javier"})
+    check("gemini: varía entre las 3", {ai.gemini_voice() for _ in range(80)} == {"Charon", "Orus", "Fenrir"})
+    object.__setattr__(settings, "gemini_tts_voice", "Kore")
+    check("gemini: una sola voz sigue funcionando", ai.gemini_voice() == "Kore")
+    reset(**{"gemini-2.5-flash-preview-tts": [GTTS_OK]})
+    object.__setattr__(settings, "gemini_tts_voice", "Charon,Orus")
+    await ai.synthesize("hola")
+    check("voz enviada a Gemini es de la lista", CALLS[-1]["json"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] in ("Charon", "Orus"))
+    object.__setattr__(settings, "gemini_tts_voice", "Kore")
+    object.__setattr__(settings, "deepgram_voice", "voz_inexistente")
+
     print("Voz: ambos fallan -> error controlado, 1 intento por proveedor")
     reset(**{"gemini-2.5-flash-preview-tts": [Resp(500, {})], "aura-2-es": [Resp(500, {})]})
     try:

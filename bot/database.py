@@ -594,6 +594,55 @@ CREATE TABLE IF NOT EXISTS cleaner_jobs (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cleaner_jobs_active
     ON cleaner_jobs (group_id) WHERE status IN ('pending', 'running');
 CREATE INDEX IF NOT EXISTS idx_cleaner_jobs_status ON cleaner_jobs (status, requested_at);
+
+-- ===== Estadísticas del panel (fase 1) =====
+-- Mensajes por grupo y por hora (UTC). SOLO contadores, nunca el contenido.
+-- Permite sumar por 6 h / 12 h / día / semana / mes / año. Cuenta desde que
+-- se activó este registro (no se puede reconstruir el pasado).
+CREATE TABLE IF NOT EXISTS activity_hourly (
+    chat_id   INTEGER NOT NULL,
+    hour_ts   INTEGER NOT NULL,      -- inicio de la hora, epoch UTC
+    messages  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, hour_ts)
+) WITHOUT ROWID;
+
+-- Estado ACTUAL de baneados/silenciados por grupo. Telegram no deja que un bot
+-- liste estos usuarios, así que se mantiene a partir de los eventos chat_member.
+-- Al desbanear / quitar el silencio, la fila se borra (el historial queda en
+-- member_events y mod_logs).
+CREATE TABLE IF NOT EXISTS member_state (
+    group_id    INTEGER NOT NULL,
+    user_id     INTEGER NOT NULL,
+    status      TEXT NOT NULL,       -- 'banned' | 'muted'
+    until_ts    INTEGER,             -- NULL = permanente
+    actor_id    INTEGER,
+    actor_name  TEXT,
+    actor_is_bot INTEGER NOT NULL DEFAULT 0,
+    target_name TEXT,
+    target_username TEXT,
+    updated_at  INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_member_state_group ON member_state (group_id, status);
+
+-- Acciones de moderación hechas por un ADMIN HUMANO con las opciones nativas
+-- de Telegram (lo hecho con comandos del bot ya queda en mod_logs). Telegram
+-- no tiene "motivo" para estas acciones.
+CREATE TABLE IF NOT EXISTS member_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id    INTEGER NOT NULL,
+    group_name  TEXT,
+    action      TEXT NOT NULL,       -- ban | unban | mute | unmute | kick
+    actor_id    INTEGER NOT NULL,
+    actor_name  TEXT,
+    target_id   INTEGER NOT NULL,
+    target_name TEXT,
+    until_ts    INTEGER,
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_member_events_group ON member_events (group_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_member_events_target ON member_events (group_id, target_id);
+CREATE INDEX IF NOT EXISTS idx_member_events_actor ON member_events (group_id, actor_id);
 """
 
 # Columnas que se añadieron después de la primera versión del esquema.
@@ -1036,6 +1085,7 @@ class Database:
         await self._dedupe_known_groups()
         await self._backfill_missing_group_titles()
         await self.conn.commit()
+        await self.purge_old_activity_hourly()
 
     async def _backfill_missing_group_titles(self) -> None:
         """Si known_groups.title quedó en NULL (el grupo se registró antes
@@ -1791,7 +1841,95 @@ class Database:
             """,
             (chat_id, user_id, username.lower() if username else None, first_name, last_name, now, now),
         )
+        # Contador por hora para las estadísticas del panel (una fila por grupo y hora).
+        await self.conn.execute(
+            """
+            INSERT INTO activity_hourly (chat_id, hour_ts, messages) VALUES (?, ?, 1)
+            ON CONFLICT(chat_id, hour_ts) DO UPDATE SET messages = messages + 1
+            """,
+            (chat_id, now - now % 3600),
+        )
         await self.conn.commit()
+
+    # ------------------------------------------------------------------ #
+    # Estadísticas del panel: lectura/escritura (fase 1)
+    # ------------------------------------------------------------------ #
+    _HOURLY_RETENTION_DAYS = 400
+
+    async def purge_old_activity_hourly(self) -> int:
+        """Borra contadores por hora de más de ~400 días para que la base no crezca sin límite."""
+        cutoff = int(time.time()) - self._HOURLY_RETENTION_DAYS * 86400
+        cursor = await self.conn.execute("DELETE FROM activity_hourly WHERE hour_ts < ?", (cutoff,))
+        await self.conn.commit()
+        return cursor.rowcount or 0
+
+    async def get_hourly_messages(self, chat_id: int, since_ts: int, until_ts: Optional[int] = None) -> list[tuple[int, int]]:
+        """[(hour_ts, mensajes), ...] ordenado por hora, dentro del rango [since_ts, until_ts)."""
+        until_ts = until_ts if until_ts is not None else int(time.time()) + 3600
+        cursor = await self.conn.execute(
+            "SELECT hour_ts, messages FROM activity_hourly WHERE chat_id = ? AND hour_ts >= ? AND hour_ts < ? ORDER BY hour_ts",
+            (chat_id, since_ts - since_ts % 3600, until_ts),
+        )
+        return [(r["hour_ts"], r["messages"]) for r in await cursor.fetchall()]
+
+    async def set_member_state(
+        self, group_id: int, user_id: int, status: str, until_ts: Optional[int],
+        actor_id: Optional[int], actor_name: Optional[str], actor_is_bot: bool,
+        target_name: Optional[str], target_username: Optional[str],
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO member_state (group_id, user_id, status, until_ts, actor_id, actor_name,
+                                      actor_is_bot, target_name, target_username, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(group_id, user_id) DO UPDATE SET
+                status = excluded.status, until_ts = excluded.until_ts, actor_id = excluded.actor_id,
+                actor_name = excluded.actor_name, actor_is_bot = excluded.actor_is_bot,
+                target_name = excluded.target_name, target_username = excluded.target_username,
+                updated_at = excluded.updated_at
+            """,
+            (group_id, user_id, status, until_ts, actor_id, actor_name, 1 if actor_is_bot else 0,
+             target_name, target_username.lower() if target_username else None, int(time.time())),
+        )
+        await self.conn.commit()
+
+    async def clear_member_state(self, group_id: int, user_id: int) -> None:
+        await self.conn.execute("DELETE FROM member_state WHERE group_id = ? AND user_id = ?", (group_id, user_id))
+        await self.conn.commit()
+
+    async def list_member_state(self, group_id: int, status: Optional[str] = None) -> list[aiosqlite.Row]:
+        """Baneados/silenciados actuales. Los silencios con fecha ya vencida se ignoran."""
+        now = int(time.time())
+        sql = "SELECT * FROM member_state WHERE group_id = ? AND (until_ts IS NULL OR until_ts > ?)"
+        params: list = [group_id, now]
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+        cursor = await self.conn.execute(sql + " ORDER BY updated_at DESC", params)
+        return list(await cursor.fetchall())
+
+    async def add_member_event(
+        self, group_id: int, group_name: Optional[str], action: str, actor_id: int, actor_name: Optional[str],
+        target_id: int, target_name: Optional[str], until_ts: Optional[int],
+    ) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO member_events (group_id, group_name, action, actor_id, actor_name,
+                                       target_id, target_name, until_ts, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (group_id, group_name, action, actor_id, actor_name, target_id, target_name, until_ts, int(time.time())),
+        )
+        await self.conn.commit()
+
+    async def list_member_events(self, group_id: int, limit: int = 100, target_id: Optional[int] = None) -> list[aiosqlite.Row]:
+        sql = "SELECT * FROM member_events WHERE group_id = ?"
+        params: list = [group_id]
+        if target_id is not None:
+            sql += " AND target_id = ?"
+            params.append(target_id)
+        cursor = await self.conn.execute(sql + " ORDER BY created_at DESC, id DESC LIMIT ?", (*params, limit))
+        return list(await cursor.fetchall())
 
     async def get_activity_ranking(self, chat_id: int, period: str, limit: int = 10) -> list[ActivityEntry]:
         """Top `limit` usuarios del grupo para el período pedido

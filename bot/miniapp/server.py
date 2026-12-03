@@ -28,6 +28,8 @@ from telegram.error import TelegramError
 
 from ceo_cleaner.shared import FREQUENCIES, compute_next_run
 from config import settings
+from miniapp import stats as st
+from utils import global_store as gs
 from utils.permissions import is_chat_admin, is_owner
 
 logger = logging.getLogger(__name__)
@@ -70,6 +72,9 @@ SETTING_KEYS = (
 ).split()
 
 
+STATS_ACTIONS = {"overview", "messages", "admins", "history", "top", "search", "user"}
+
+
 class ApiError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -106,6 +111,7 @@ class MiniAppServer:
         self._server: Optional[asyncio.AbstractServer] = None
         self._groups_cache: dict[int, tuple[float, list[dict]]] = {}
         self._avatar_cache: dict[int, tuple[float, Optional[bytes]]] = {}
+        self._limiter = gs.LoginLimiter()
 
     # ------------------------------------------------------------------ #
     @property
@@ -157,7 +163,7 @@ class MiniAppServer:
             logger.exception("Error en la Mini App")
             status, ctype, payload = 500, "application/json", json.dumps({"error": "Error interno."}).encode()
         reason = {200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
-                  413: "Payload Too Large", 500: "Internal Server Error"}.get(status, "OK")
+                  413: "Payload Too Large", 429: "Too Many Requests", 500: "Internal Server Error"}.get(status, "OK")
         extra = "Cache-Control: no-store\r\n" if ctype.startswith("application/json") else "Cache-Control: public, max-age=300\r\n"
         writer.write(
             f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(payload)}\r\n"
@@ -198,6 +204,9 @@ class MiniAppServer:
         if parts == ["groups"]:
             return self._json({"groups": await self._groups_for(uid, force=data.get("refresh") is True)})
 
+        if parts and parts[0] == "global":
+            return self._json(await self._global(uid, parts[1:], headers, data))
+
         if len(parts) >= 3 and parts[0] == "group" and parts[1].lstrip("-").isdigit():
             gid = int(parts[1])
             await self._require_access(uid, gid)
@@ -214,6 +223,8 @@ class MiniAppServer:
                 return self._json(await self._recurring(gid, data))
             if action == "cleaner" and method == "POST":
                 return self._json(await self._cleaner(gid, uid, data))
+            if action in STATS_ACTIONS and method == "POST":
+                return self._json(await self._stats_any(gid, action, data))
         raise ApiError(404, "Ruta no encontrada.")
 
     @staticmethod
@@ -397,3 +408,135 @@ class MiniAppServer:
         else:
             raise ApiError(400, "Operación inválida.")
         return {"ok": True}
+
+    # ------------------------------------------------------------------ #
+    # Estadísticas (compartido por el panel de grupo y el Panel Global)
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _int(value, name: str = "valor") -> int:
+        if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).lstrip("-").isdigit():
+            raise ApiError(400, f"{name} inválido.")
+        return int(value)
+
+    async def _stats_any(self, gid: Optional[int], action: str, data: dict) -> dict:
+        conn, bot_id = self.db.conn, self.bot.id
+        window = data.get("window", "day")
+        if action != "top" and window not in st.WINDOWS:   # "top" también admite "todo"
+            raise ApiError(400, "Periodo inválido.")
+        if action == "overview":
+            return {"overview": await st.overview(conn, gid, bot_id)}
+        if action == "messages":
+            totals = {w: (await st.messages(conn, gid, w))["total"] for w in st.WINDOWS}
+            out = {"totals": totals, "selected": await st.messages(conn, gid, window)}
+            if gid is None:
+                out["top_groups"] = await st.top_groups(conn, window)
+            return out
+        if action == "admins":
+            return {"admins": await st.admins(conn, gid, window, bot_id)}
+        if action == "history":
+            act = data.get("action")
+            if act is not None and act not in (*st.ACTIONS, "other"):
+                raise ApiError(400, "Acción inválida.")
+            tid = data.get("target_id")
+            return await st.history(conn, gid, act, self._int(tid, "Usuario") if tid is not None else None,
+                                    self._int(data.get("offset", 0), "Desplazamiento"))
+        if action == "top":
+            w = data.get("window")
+            return {"reporters": await st.top_reporters(conn, gid, w if w in st.WINDOWS else None, bot_id),
+                    "warned": await st.top_warned(conn, gid)}
+        if action == "search":
+            return {"users": await st.search_users(conn, gid, str(data.get("q", "")))}
+        if action == "user":
+            return await st.user_card(conn, gid, self._int(data.get("uid"), "Usuario"), bot_id)
+        raise ApiError(404, "Ruta no encontrada.")
+
+    # ------------------------------------------------------------------ #
+    # Panel Global (solo owner). Para cualquier otra persona la ruta "no existe".
+    # ------------------------------------------------------------------ #
+    async def _global(self, uid: int, parts: list[str], headers: dict, data: dict) -> dict:
+        if not is_owner(uid):
+            raise ApiError(404, "Ruta no encontrada.")
+        conn, secret = self.db.conn, settings.bot_token
+        op = "/".join(parts)
+        has_pw = await gs.has_password(conn, uid)
+        unlocked = has_pw and await gs.check_token(conn, uid, secret, headers.get("x-global-token", ""))
+        if op == "status":
+            return {"has_password": has_pw, "unlocked": unlocked}
+        if op in ("login", "setup"):
+            wait = self._limiter.locked_for(uid)
+            if wait:
+                raise ApiError(429, f"Demasiados intentos. Espera {wait // 60 + 1} min.")
+            pw = data.get("password")
+            if op == "setup":
+                if has_pw:
+                    raise ApiError(400, "Ya hay una contraseña global configurada.")
+                if not gs.valid_new_password(pw):
+                    raise ApiError(400, f"La contraseña debe tener entre {gs.MIN_PASSWORD} y 128 caracteres.")
+                await gs.set_password(conn, uid, pw)
+            else:
+                if not has_pw:
+                    raise ApiError(400, "Primero crea tu contraseña global.")
+                if not isinstance(pw, str) or not await gs.verify_password(conn, uid, pw):
+                    self._limiter.fail(uid)
+                    raise ApiError(401, "Contraseña incorrecta.")
+            self._limiter.ok(uid)
+            return {"token": await gs.make_token(conn, uid, secret)}
+        if not unlocked:
+            raise ApiError(401, "Sesión global expirada. Inicia sesión de nuevo.")
+
+        if op == "password":
+            if not await gs.verify_password(conn, uid, str(data.get("old", ""))):
+                raise ApiError(403, "La contraseña actual no es correcta.")
+            if not gs.valid_new_password(data.get("new")):
+                raise ApiError(400, f"La nueva contraseña debe tener entre {gs.MIN_PASSWORD} y 128 caracteres.")
+            await gs.set_password(conn, uid, data["new"])
+            return {"token": await gs.make_token(conn, uid, secret)}
+        if op == "groups":
+            return {"groups": [{"id": g, "title": t or str(g)} for g, t in await self.db.get_known_groups()]}
+        if parts[:1] == ["stats"] and len(parts) == 2 and parts[1] in STATS_ACTIONS:
+            gid = data.get("gid")
+            if gid is not None:
+                gid = self._int(gid, "Grupo")
+                if gid not in {g for g, _ in await self.db.get_known_groups()}:
+                    raise ApiError(404, "Grupo no encontrado.")
+            return await self._stats_any(gid, parts[1], data)
+        if op == "config":
+            return await self._global_config()
+        if op == "config/set":
+            key, value = data.get("key"), data.get("value")
+            if key in gs.BOOL_KEYS:
+                if not isinstance(value, bool):
+                    raise ApiError(400, "Valor inválido.")
+            elif key in gs.TEXT_KEYS:
+                if not isinstance(value, str) or len(value) > 4000:
+                    raise ApiError(400, "El texto es demasiado largo (máx. 4000).")
+                value = value.strip() or gs.DEFAULT_GLOBAL_WELCOME
+            elif key in gs.ENUM_KEYS:
+                if value not in gs.ENUM_KEYS[key]:
+                    raise ApiError(400, "Opción inválida.")
+            else:
+                raise ApiError(400, "Ajuste no permitido.")
+            await gs.set_value(conn, key, value)
+            return await self._global_config()
+        if op == "config/exclude":
+            gid = self._int(data.get("group_id"), "Grupo")
+            if gid not in {g for g, _ in await self.db.get_known_groups()} or not isinstance(data.get("excluded"), bool):
+                raise ApiError(400, "Datos inválidos.")
+            await gs.set_excluded(conn, gid, data["excluded"])
+            return await self._global_config()
+        raise ApiError(404, "Ruta no encontrada.")
+
+    async def _global_config(self) -> dict:
+        import json as _json
+        conn = self.db.conn
+        cfg = await gs.get_all(conn)
+        excluded = await gs.get_excluded(conn)
+        public = {k: v for k, v in cfg.items() if k not in gs.INTERNAL_KEYS}
+        public["media"] = cfg["g_welcome_content_type"] if cfg["g_welcome_file_id"] else None
+        try:
+            public["buttons"] = len(_json.loads(cfg["g_welcome_buttons"] or "[]"))
+        except ValueError:
+            public["buttons"] = 0
+        public["groups"] = [{"id": g, "title": t or str(g), "excluded": g in excluded}
+                            for g, t in await self.db.get_known_groups()]
+        return public

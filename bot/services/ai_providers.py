@@ -30,6 +30,7 @@ import base64
 import hashlib
 import json
 import logging
+import random
 import re
 import time
 from dataclasses import dataclass, field
@@ -511,6 +512,17 @@ def _default_pcm_rate(mime: str) -> int:
     return int(m.group(1)) if m else 24000
 
 
+def _voice_list(raw: str) -> list[str]:
+    """'Charon, Orus ,Fenrir' -> ['Charon', 'Orus', 'Fenrir'] (sin repetidos ni vacíos)."""
+    return list(dict.fromkeys(v.strip() for v in (raw or "").split(",") if v.strip()))
+
+
+def gemini_voice() -> str:
+    """Una voz de GEMINI_TTS_VOICE (lista separada por comas): al azar en cada audio."""
+    voices = _voice_list(settings.gemini_tts_voice)
+    return random.choice(voices) if voices else "Kore"
+
+
 class GeminiTTS(_Provider):
     name = "gemini"
 
@@ -525,7 +537,7 @@ class GeminiTTS(_Provider):
             "contents": [{"role": "user", "parts": [{"text": text}]}],
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
-                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": settings.gemini_tts_voice}}},
+                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": gemini_voice()}}},
             },
         }
         resp = await _post(self.name, GeminiChat.URL.format(model=self.model()),
@@ -556,15 +568,20 @@ _voice_warned = False
 
 
 def deepgram_voice() -> str:
-    """Voz configurada, validada contra las voces que admite aura-2-es."""
+    """Una voz de DEEPGRAM_VOICE (lista separada por comas), elegida al azar en cada audio y
+    validada contra las voces que admite aura-2-es. Las que no existan se ignoran."""
     global _voice_warned
-    voice = (settings.deepgram_voice or "").strip().lower()
-    if voice in DEEPGRAM_ES_VOICES:
-        return voice
+    wanted = [v.lower() for v in _voice_list(settings.deepgram_voice)]
+    valid = [v for v in wanted if v in DEEPGRAM_ES_VOICES]
+    if len(valid) != len(wanted) and not _voice_warned:
+        _voice_warned = True
+        logger.warning("DEEPGRAM_VOICE incluye voces que no están en aura-2-es (%s); se ignoran.",
+                       ", ".join(v for v in wanted if v not in DEEPGRAM_ES_VOICES))
+    if valid:
+        return random.choice(valid)
     if not _voice_warned:
         _voice_warned = True
-        logger.warning("DEEPGRAM_VOICE=%r no está entre las voces de aura-2-es; uso %r.",
-                       voice, DEEPGRAM_DEFAULT_VOICE)
+        logger.warning("Ninguna voz válida en DEEPGRAM_VOICE; uso %r.", DEEPGRAM_DEFAULT_VOICE)
     return DEEPGRAM_DEFAULT_VOICE
 
 
