@@ -32,6 +32,7 @@ def _int(name: str, default: int) -> int:
 @dataclass(frozen=True)
 class AdsConfig:
     # Quién administra el negocio de publicidad (si no se define, se usan los OWNER_IDS del bot).
+    bot_token: str            # token propio del bot de publicidad (ADS_BOT_TOKEN)
     admin_ids: frozenset[int]
     # Grupo/canal donde se publican los anuncios (el bot debe estar dentro con permiso de enviar).
     target_chat_id: int
@@ -74,6 +75,7 @@ def load_ads_config() -> AdsConfig:
     except Exception:
         tz = ZoneInfo("UTC")
     return AdsConfig(
+        bot_token=(os.getenv("ADS_BOT_TOKEN") or "").strip(),
         admin_ids=admin_ids,
         target_chat_id=int((os.getenv("ADS_TARGET_CHAT_ID") or "0").strip() or 0),
         group_name=(os.getenv("ADS_GROUP_NAME") or "nuestro grupo").strip(),

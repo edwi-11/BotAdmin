@@ -115,19 +115,6 @@ from handlers.remote_control import (
     remote_dispatch,
 )
 from handlers.join_requests import aceptar_command, on_chat_join_request
-from ads_config import ads_cfg
-from handlers.ads_admin import admin_callback as ads_admin_callback
-from handlers.ads_admin import panelads_command, try_consume_admin_input
-from handlers.ads_client import (
-    ads_callback,
-    ads_precheckout,
-    ads_successful_payment,
-    maybe_ads_start,
-    publicidad_command,
-    try_consume_ad_input,
-)
-from handlers.ads_support import ayuda_command, support_callback, try_consume_support_input
-from services.ads_subscriptions import init_ads
 from handlers.donations import (
     donar_amount_callback,
     donar_command,
@@ -198,8 +185,6 @@ BROADCAST_DELAY_BETWEEN_GROUPS = 0.05
 # (bienvenida, despedida, reglas, recurrentes, palabras, auto-eliminar,
 # advertencias) vive exclusivamente en el menú de botones (/menu).
 BOT_COMMANDS = [
-    BotCommand("publicidad", "Contratar y administrar tu publicidad"),
-    BotCommand("ayuda", "Contactar a soporte"),
     BotCommand("start", "Abrir el menú de configuración"),
     BotCommand("menu", "Abrir el menú de configuración"),
     BotCommand("config", "Abrir la Mini App de configuración"),
@@ -463,7 +448,6 @@ async def post_init(application: Application) -> None:
             application.bot_data["miniapp_server"] = miniapp
         except OSError as exc:
             logger.error("No se pudo iniciar el servidor de la Mini App: %s", exc)
-    await init_ads(application, db, ads_cfg)  # publicidad: tablas, servicio y tareas (antes de recuperar jobs)
     await load_all_recurring_jobs(application, db)
     if application.job_queue is not None:
         application.job_queue.run_repeating(
@@ -524,8 +508,6 @@ async def on_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
     if await try_consume_draft_input(update, context):
         return
-    if await try_consume_ad_input(update, context):
-        return
     if await try_consume_pending_words(update, context):
         return
     if await try_consume_pending_xmod_words(update, context):
@@ -535,10 +517,6 @@ async def on_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if await try_consume_pending_birthdate(update, context):
         return
     if await try_consume_fed_input(update, context):
-        return
-    if await try_consume_admin_input(update, context):
-        return
-    if await try_consume_support_input(update, context):
         return
     if await try_consume_votacion_input(update, context):
         return
@@ -588,8 +566,6 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if await handle_confession_start_deeplink(update, context):
         return
     if await handle_votacion_start_deeplink(update, context):
-        return
-    if await maybe_ads_start(update, context):
         return
     if (context.args or [""])[0] == "config" and update.effective_chat.type == "private":
         await send_config_message(update)
@@ -716,16 +692,6 @@ def build_application() -> Application:
     application.add_handler(CallbackQueryHandler(secret_callback, pattern=r"^sec:"))
 
     # --- Donaciones en Telegram Stars ---
-    # --- Publicidad por suscripción (ads_*.py): comandos, paneles y pagos con Stars ---
-    application.add_handler(CommandHandler("publicidad", publicidad_command))
-    application.add_handler(CommandHandler("panelads", panelads_command))
-    application.add_handler(CommandHandler(["ayuda", "help"], ayuda_command))
-    application.add_handler(CallbackQueryHandler(ads_callback, pattern=r"^ad:"))
-    application.add_handler(CallbackQueryHandler(ads_admin_callback, pattern=r"^adm:"))
-    application.add_handler(CallbackQueryHandler(support_callback, pattern=r"^sup:"))
-    # Grupo 1: conviven con los de /donar (grupo 0); cada uno ignora los payloads que no son suyos.
-    application.add_handler(PreCheckoutQueryHandler(ads_precheckout), group=1)
-    application.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, ads_successful_payment), group=1)
     application.add_handler(CommandHandler("donar", donar_command))
     application.add_handler(CallbackQueryHandler(donar_amount_callback, pattern=r"^donar:"))
     application.add_handler(PreCheckoutQueryHandler(donar_precheckout_callback))

@@ -119,9 +119,11 @@ def unschedule_recurring_job(application: Application, rec_id: int) -> None:
         job.schedule_removal()
 
 
-async def load_all_recurring_jobs(application: Application, db: Database) -> None:
-    """Se llama en el arranque del bot para reprogramar todos los mensajes recurrentes activos."""
-    records = await db.get_all_enabled_recurring_messages()
+async def load_all_recurring_jobs(application: Application, db: Database, ads: bool = False) -> None:
+    """Se llama en el arranque del bot para reprogramar los mensajes recurrentes activos.
+    ads=False (bot de moderación): solo los recurrentes normales. ads=True (bot de publicidad):
+    solo los anuncios contratados. Así ningún anuncio lo programan dos procesos a la vez."""
+    records = [r for r in await db.get_all_enabled_recurring_messages() if (r.subscription_id is not None) == ads]
     now = time.time()
     for rec in records:
         first = None
