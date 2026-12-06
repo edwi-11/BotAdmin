@@ -8,3 +8,6 @@ database/*.db-shm
 logs/*.log*
 venv/
 .venv/
+
+receipts/*.png
+backups/*.db

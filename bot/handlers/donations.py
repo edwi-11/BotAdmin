@@ -105,6 +105,8 @@ async def donar_precheckout_callback(update: Update, context: ContextTypes.DEFAU
     query = update.pre_checkout_query
     if query is None:
         return
+    if query.invoice_payload.startswith("ads:"):
+        return  # pago de publicidad: lo atiende handlers/ads_client.py
     if not query.invoice_payload.startswith(f"{_PAYLOAD_PREFIX}:"):
         await query.answer(ok=False, error_message="Factura inválida.")
         return
@@ -114,8 +116,8 @@ async def donar_precheckout_callback(update: Update, context: ContextTypes.DEFAU
 async def donar_successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     payment = message.successful_payment
-    if payment is None:
-        return
+    if payment is None or payment.invoice_payload.startswith("ads:"):
+        return  # los pagos de publicidad no son donaciones
 
     user = update.effective_user
     db: Database = context.application.bot_data["db"]

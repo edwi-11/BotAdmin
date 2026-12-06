@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -91,7 +92,13 @@ def _job_name(rec_id: int) -> str:
     return f"recurring:{rec_id}"
 
 
-def schedule_recurring_job(application: Application, rec_id: int, interval_seconds: int) -> None:
+def schedule_recurring_job(
+    application: Application, rec_id: int, interval_seconds: int, first: Optional[float] = None,
+) -> None:
+    """Programa (o reprograma) un recurrente. `first` permite arrancar antes del
+    primer intervalo completo (publicidad: primera emisión inmediata o el
+    tiempo restante tras un reinicio). Es idempotente: siempre quita el job
+    anterior con el mismo nombre, así nunca hay dos jobs para el mismo id."""
     if application.job_queue is None:
         return
     for job in application.job_queue.get_jobs_by_name(_job_name(rec_id)):
@@ -99,7 +106,7 @@ def schedule_recurring_job(application: Application, rec_id: int, interval_secon
     application.job_queue.run_repeating(
         _recurring_job_callback,
         interval=interval_seconds,
-        first=interval_seconds,
+        first=interval_seconds if first is None else max(1, first),
         data={"id": rec_id},
         name=_job_name(rec_id),
     )
@@ -115,8 +122,19 @@ def unschedule_recurring_job(application: Application, rec_id: int) -> None:
 async def load_all_recurring_jobs(application: Application, db: Database) -> None:
     """Se llama en el arranque del bot para reprogramar todos los mensajes recurrentes activos."""
     records = await db.get_all_enabled_recurring_messages()
+    now = time.time()
     for rec in records:
-        schedule_recurring_job(application, rec.id, rec.interval_seconds)
+        first = None
+        if rec.subscription_id is not None:
+            # Publicidad contratada: no publicar vencidos y respetar el intervalo
+            # contratado aunque el bot se reinicie (tiempo restante desde la última emisión).
+            if rec.expires_at is not None and rec.expires_at <= now:
+                continue
+            if rec.last_sent_at:
+                first = rec.last_sent_at + rec.interval_seconds - now
+            else:
+                first = 10
+        schedule_recurring_job(application, rec.id, rec.interval_seconds, first=first)
     if records:
         logger.info("Reprogramados %d mensajes recurrentes activos.", len(records))
 
@@ -180,6 +198,15 @@ async def _send_recurring(context: ContextTypes.DEFAULT_TYPE, rec_id: int) -> No
     if rec is None or not rec.enabled:
         return
 
+    # Publicidad contratada: el servicio de publicidad decide si se puede publicar
+    # (suscripción vigente, campaña activa, usuario no suspendido). Si no, el job se
+    # retira y el anuncio queda guardado. Los recurrentes normales no pasan por aquí.
+    ads = context.application.bot_data.get("ads") if rec.subscription_id is not None else None
+    if rec.subscription_id is not None:
+        if ads is None or not await ads.can_publish(rec):
+            unschedule_recurring_job(context.application, rec_id)
+            return
+
     chat_id = rec.group_id
     if rec.delete_previous and rec.last_message_id:
         try:
@@ -193,9 +220,13 @@ async def _send_recurring(context: ContextTypes.DEFAULT_TYPE, rec_id: int) -> No
         )
     except TelegramError as exc:
         logger.warning("No se pudo enviar el mensaje recurrente %s en %s: %s", rec_id, chat_id, exc)
+        if ads is not None:
+            await ads.log_publication(rec, None, str(exc))
         return
 
     await db.set_recurring_last_message(rec_id, sent.message_id)
+    if ads is not None:
+        await ads.log_publication(rec, sent.message_id, None)
 
     if rec.pin:
         try:

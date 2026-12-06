@@ -649,6 +649,16 @@ CREATE INDEX IF NOT EXISTS idx_member_events_actor ON member_events (group_id, a
 # Se agregan en caliente con ALTER TABLE para no romper bases de datos
 # ya existentes que fueron creadas antes de que estas columnas existieran.
 _MIGRATIONS: dict[str, list[tuple[str, str]]] = {
+    # --- Publicidad por suscripción (ads_store.py): el motor recurrente se reutiliza,
+    # solo se enlaza cada fila con su dueño/suscripción/campaña/vencimiento. ---
+    "recurring_messages": [
+        ("owner_user_id", "INTEGER"),
+        ("subscription_id", "INTEGER"),
+        ("campaign_id", "INTEGER"),
+        ("expires_at", "INTEGER"),
+        ("ad_status", "TEXT"),
+        ("last_sent_at", "INTEGER"),
+    ],
     "votacion_choices": [
         ("label", "TEXT"),
     ],
@@ -724,6 +734,9 @@ _MIGRATIONS: dict[str, list[tuple[str, str]]] = {
         # /horoscopo. NULL hasta que el usuario la indique la primera vez.
         ("birth_day", "INTEGER"),
         ("birth_month", "INTEGER"),
+        # Publicidad por suscripción (ads_store.py)
+        ("ads_registered_at", "INTEGER"),
+        ("ads_suspended", "INTEGER NOT NULL DEFAULT 0"),
     ],
     "broadcast_queue": [
         # A quién se manda el anuncio: 'groups' (todos los grupos),
@@ -856,6 +869,13 @@ class RecurringMessage:
     last_message_id: Optional[int]
     created_by: int
     created_at: int
+    # Publicidad por suscripción (None en los recurrentes normales de moderación)
+    owner_user_id: Optional[int] = None
+    subscription_id: Optional[int] = None
+    campaign_id: Optional[int] = None
+    expires_at: Optional[int] = None
+    ad_status: Optional[str] = None
+    last_sent_at: Optional[int] = None
 
 
 @dataclass(slots=True)
@@ -1586,6 +1606,12 @@ class Database:
             last_message_id=row["last_message_id"],
             created_by=row["created_by"],
             created_at=row["created_at"],
+            owner_user_id=row["owner_user_id"],
+            subscription_id=row["subscription_id"],
+            campaign_id=row["campaign_id"],
+            expires_at=row["expires_at"],
+            ad_status=row["ad_status"],
+            last_sent_at=row["last_sent_at"],
         )
 
     async def add_recurring_message(
@@ -1623,7 +1649,8 @@ class Database:
 
     async def get_recurring_messages(self, group_id: int) -> list[RecurringMessage]:
         cursor = await self.conn.execute(
-            "SELECT * FROM recurring_messages WHERE group_id = ? ORDER BY id", (group_id,)
+            "SELECT * FROM recurring_messages WHERE group_id = ? AND subscription_id IS NULL ORDER BY id",
+            (group_id,),
         )
         rows = await cursor.fetchall()
         return [self._row_to_recurring(r) for r in rows]
@@ -1653,8 +1680,14 @@ class Database:
 
     async def set_recurring_last_message(self, rec_id: int, message_id: Optional[int]) -> None:
         await self.conn.execute(
-            "UPDATE recurring_messages SET last_message_id = ? WHERE id = ?", (message_id, rec_id)
+            "UPDATE recurring_messages SET last_message_id = ?, last_sent_at = ? WHERE id = ?",
+            (message_id, int(time.time()), rec_id),
         )
+        await self.conn.commit()
+
+    async def clear_recurring_last_message(self, rec_id: int) -> None:
+        """Olvida el último message_id publicado SIN alterar last_sent_at (que marca el ritmo de publicación)."""
+        await self.conn.execute("UPDATE recurring_messages SET last_message_id = NULL WHERE id = ?", (rec_id,))
         await self.conn.commit()
 
     async def delete_recurring_message(self, rec_id: int) -> None:
@@ -2616,6 +2649,7 @@ class Database:
         allowed = {
             "content_type", "text", "entities", "file_id", "buttons",
             "interval_seconds", "pin", "delete_previous",
+            "owner_user_id", "subscription_id", "campaign_id", "expires_at", "ad_status",
         }
         set_fields = {k: v for k, v in fields.items() if k in allowed}
         if not set_fields:
