@@ -53,6 +53,13 @@ async def start_support(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
+def _clear_admin_reply_mode(context: ContextTypes.DEFAULT_TYPE, ticket_id: int) -> None:
+    """Saca del modo respuesta a todos los admins que estaban respondiendo este ticket."""
+    for _uid, data in list(context.application.user_data.items()):
+        if data.get("sup_reply") == ticket_id:
+            data.pop("sup_reply", None)
+
+
 async def ayuda_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_chat.type != ChatType.PRIVATE:
         me = await context.bot.get_me()
@@ -90,6 +97,10 @@ async def _send_admin_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     svc, msg = _svc(context), update.effective_message
     ticket = await svc.store.get_ticket(ticket_id)
     text = msg.text or msg.caption
+    if ticket is not None and ticket["status"] != "open":
+        _clear_admin_reply_mode(context, ticket_id)
+        await msg.reply_text(f"🔒 El ticket #{ticket_id} ya está cerrado. No se envió tu mensaje.")
+        return
     if ticket is None or not text:
         await msg.reply_text("❌ Envía la respuesta como texto.")
         return
@@ -172,6 +183,8 @@ async def support_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         ticket_id = context.user_data.pop("ad_support", None)
         if ticket_id:
             await svc.store.close_ticket(ticket_id)
+            _clear_admin_reply_mode(context, ticket_id)
+            await svc.notify_admins(f"🔒 El cliente finalizó el soporte. Ticket #{ticket_id} cerrado.")
         await q.answer("Soporte finalizado.")
         try:
             await q.edit_message_text("✅ Soporte finalizado. Si necesitas algo más, escribe /ayuda.")
@@ -200,8 +213,7 @@ async def support_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         ticket_id = int(parts[2])
         t = await svc.store.get_ticket(ticket_id)
         await svc.store.close_ticket(ticket_id)
-        if context.user_data.get("sup_reply") == ticket_id:
-            context.user_data.pop("sup_reply", None)
+        _clear_admin_reply_mode(context, ticket_id)
         await q.answer("Ticket cerrado.")
         if t is not None:
             try:

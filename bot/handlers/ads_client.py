@@ -45,7 +45,7 @@ AD_LABEL = {
 async def _ans(q, text: Optional[str] = None, show_alert: bool = False) -> None:
     """answerCallbackQuery que ignora el error si ya se había respondido o caducó."""
     try:
-        await _ans(q, text, show_alert=show_alert)
+        await q.answer(text, show_alert=show_alert)
     except TelegramError:
         pass
 
