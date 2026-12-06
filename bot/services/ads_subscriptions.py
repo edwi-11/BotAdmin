@@ -299,11 +299,25 @@ class AdsService:
         text = (
             "✅ <b>¡Pago confirmado!</b>\n\n"
             f"Tu suscripción está activa hasta el <b>{fmt_dt(self.cfg, sub['expires_at'])}</b>.\n"
-            "Ahora envía tu anuncio y elige su frecuencia desde el panel."
+            "Te dejo abajo tu recibo y el panel para configurar tu anuncio."
         )
         await self._safe_send(p["user_id"], text, kb)
         if receipt is not None:
             await self.send_receipt(p["user_id"], receipt)
+        # Justo después del recibo se abre el editor del anuncio (si aún no tiene uno),
+        # o el panel de la suscripción si es una renovación con anuncio ya cargado.
+        try:
+            from handlers.ads_client import _editor_view, _new_draft, _sub_view
+            ad = await self.store.get_ad(sub_id)
+            sub = await self.store.get_subscription(sub_id)
+            if ad is None:
+                panel_text, panel_kb = _editor_view(_new_draft(sub_id))
+                panel_text = "🎉 <b>¡Vamos a crear tu anuncio!</b>\n\n" + panel_text
+            else:
+                panel_text, panel_kb = await _sub_view(self, sub)
+            await self._safe_send(p["user_id"], panel_text, panel_kb)
+        except Exception:
+            logger.exception("No pude abrir el panel de publicidad tras el pago %s", p["id"])
         # Renovación de una campaña ya aprobada: se reanuda sola con la nueva vigencia.
         try:
             await self.sync_campaign(sub_id)
@@ -450,7 +464,7 @@ class AdsService:
         if rec is None:
             rec_id = await self.db.add_recurring_message(
                 self.cfg.target_chat_id, ad["content_type"], ad["text"], ad["entities"], ad["file_id"],
-                ad["buttons"], interval, pin=False, delete_previous=True, created_by=sub["user_id"],
+                ad["buttons"], interval, pin=True, delete_previous=True, created_by=sub["user_id"],
             )
             await self.db.update_recurring_message(rec_id, **link)
             await self.store.update_campaign(camp["id"], recurring_id=rec_id, interval_seconds=interval)

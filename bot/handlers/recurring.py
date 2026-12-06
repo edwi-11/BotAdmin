@@ -230,9 +230,11 @@ async def _send_recurring(context: ContextTypes.DEFAULT_TYPE, rec_id: int) -> No
     if ads is not None:
         await ads.log_publication(rec, sent.message_id, None)
 
-    if rec.pin:
+    # Los anuncios contratados SIEMPRE se fijan y con notificación; los recurrentes normales
+    # siguen el ajuste de cada mensaje (fijado silencioso).
+    if ads is not None or rec.pin:
         try:
-            await context.bot.pin_chat_message(chat_id, sent.message_id, disable_notification=True)
+            await context.bot.pin_chat_message(chat_id, sent.message_id, disable_notification=ads is None)
         except TelegramError as exc:
             logger.warning("No se pudo fijar el mensaje recurrente %s: %s", rec_id, exc)
 
