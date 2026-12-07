@@ -68,6 +68,7 @@ import asyncio
 import io
 import logging
 import random
+import re
 import unicodedata
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -75,8 +76,8 @@ from pathlib import Path
 from typing import Optional
 
 from fontTools.ttLib import TTFont
-from PIL import Image, ImageDraw, ImageFont
-from telegram import Message, MessageEntity, Update
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from telegram import ChatMemberAdministrator, ChatMemberOwner, Message, MessageEntity, Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
@@ -84,6 +85,8 @@ from utils.formatting import error
 from utils.message_log import describe_media, get_previous
 from utils.telegram_media import (
     MediaThumb,
+    _download_image,
+    circular_crop,
     fetch_avatar,
     fetch_custom_emoji_images,
     fetch_message_media,
@@ -240,12 +243,21 @@ def _sanitize_text(text: str) -> str:
         cleaned.append(ch)
     result = "".join(cleaned).strip("\n").strip()
 
-    result = result.translate(_SMALLCAPS_MAP)
-    result = unicodedata.normalize("NFKC", result)
-
     cmap = _regular_font_cmap()
-    if cmap:
-        result = "".join(ch for ch in result if _keep_regardless_of_font(ch) or ord(ch) in cmap)
+    if not cmap:
+        return unicodedata.normalize("NFKC", result.translate(_SMALLCAPS_MAP))
+
+    out: list[str] = []
+    for ch in result:
+        if _keep_regardless_of_font(ch) or ord(ch) in cmap:
+            out.append(ch)  # tipografía original, tal cual
+            continue
+        # La fuente no dibuja este carácter: se intenta su forma normal
+        # equivalente (𝓔 -> E, Ⓔ -> E, ᴀ -> A) y si tampoco, se omite.
+        alt = unicodedata.normalize("NFKC", ch.translate(_SMALLCAPS_MAP))
+        if alt and all(_keep_regardless_of_font(c) or ord(c) in cmap for c in alt):
+            out.append(alt)
+    result = "".join(out)
 
     return result
 
@@ -442,9 +454,9 @@ def _text_is_light(rgb: tuple[int, int, int]) -> bool:
 # Parseo de argumentos:
 # /q [red|blue|...|#hex|random] [i|img|p|png] [r|reply] [N]
 # --------------------------------------------------------------------- #
-def _parse_command_args(args: list[str]) -> tuple[tuple[int, int, int], bool, bool, int]:
+def _parse_command_args(args: list[str]) -> tuple[Optional[tuple[int, int, int]], bool, bool, int]:
     """Devuelve (color_de_fondo, como_imagen, incluir_padre, cantidad_previos)."""
-    bg = (28, 30, 34)
+    bg = None
     as_image = False
     reply_mode = False
     count = 0
@@ -590,8 +602,11 @@ def _draw_rich_text(
                 continue
             if emoji_font is not None:
                 try:
-                    draw.text((x, y), cluster, font=emoji_font, embedded_color=True)
-                    x += draw.textlength(cluster, font=emoji_font)
+                    tmp = Image.new("RGBA", (136, 136), (0, 0, 0, 0))
+                    ImageDraw.Draw(tmp).text((0, 0), cluster, font=emoji_font, embedded_color=True)
+                    tmp = tmp.resize((font_size, font_size), Image.LANCZOS)
+                    canvas.paste(tmp, (int(x), int(y)), tmp)
+                    x += font_size
                     continue
                 except OSError:
                     pass
@@ -639,11 +654,13 @@ class _Row:
     attachment: Optional[_Attachment] = None
     forwarded_from: Optional[str] = None
     reply_preview: Optional[_ReplyPreview] = None
+    title: Optional[str] = None
+    role_label: Optional[str] = None
 
 
 def _sender_name(message: Message) -> tuple[str, int]:
     if message.from_user:
-        name = message.from_user.first_name or message.from_user.username or "Usuario"
+        name = message.from_user.full_name or message.from_user.username or "Usuario"
         seed = message.from_user.id
     elif message.sender_chat:
         name = message.sender_chat.title or "Canal"
@@ -718,10 +735,56 @@ def _has_media(message: Message) -> bool:
     )
 
 
+async def _member_title(bot, chat_id, user_id) -> Optional[str]:
+    """owner / admin / título personalizado dentro del grupo (None si es miembro normal)."""
+    try:
+        member = await bot.get_chat_member(chat_id, user_id)
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(member, (ChatMemberOwner, ChatMemberAdministrator)):
+        custom = _sanitize_text(getattr(member, "custom_title", None) or "")
+        return custom or ("owner" if isinstance(member, ChatMemberOwner) else "admin")
+    return None
+
+
+async def _chat_avatar(bot, chat_id, size: int = 96) -> Optional[Image.Image]:
+    try:
+        chat = await bot.get_chat(chat_id)
+        if chat.photo:
+            img = await _download_image(bot, chat.photo.small_file_id)
+            return circular_crop(img, size) if img is not None else None
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 async def _row_from_message(
-    bot, message: Message, *, with_avatar: bool = False, with_media: bool = False
+    bot, message: Message, *, with_avatar: bool = False, with_media: bool = False,
+    chat_id=None, unwrap_forward: bool = False, role_label: Optional[str] = None,
 ) -> _Row:
     name, seed = _sender_name(message)
+    user_id = message.from_user.id if message.from_user else None
+    forwarded = _forward_label(message)
+    avatar_chat_id = None
+
+    # Mensaje recuperado desde un enlace (se reenvía temporalmente para leerlo):
+    # la identidad real es la del autor original, no la del bot.
+    if unwrap_forward:
+        origin = getattr(message, "forward_origin", None)
+        kind = getattr(origin, "type", "")
+        user_id = None
+        if kind == "user" and origin.sender_user:
+            u = origin.sender_user
+            name, seed, user_id = u.full_name or u.username or "Usuario", u.id, u.id
+        elif kind == "hidden_user":
+            name = origin.sender_user_name or "Usuario"
+            seed = hash(name)
+        elif kind in ("chat", "channel"):
+            c = getattr(origin, "sender_chat", None) or getattr(origin, "chat", None)
+            if c:
+                name, seed, avatar_chat_id = c.title or "Canal", c.id, c.id
+        forwarded = None
+
     raw_text = (message.text or message.caption or "")
     entities = message.entities or message.caption_entities or []
 
@@ -741,15 +804,21 @@ async def _row_from_message(
         seed=seed,
         emoji_spans=spans,
         emoji_images=emoji_images,
-        forwarded_from=_forward_label(message),
+        forwarded_from=forwarded,
         attachment=None if raw_text.strip() and not _has_media(message) else _build_attachment(message),
+        role_label=role_label,
     )
 
-    if with_avatar and message.from_user:
-        try:
-            row.avatar = await fetch_avatar(bot, message.from_user.id, 96)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("No pude traer el avatar: %s", exc)
+    if user_id:
+        if chat_id is not None:
+            row.title = await _member_title(bot, chat_id, user_id)
+        if with_avatar:
+            try:
+                row.avatar = await fetch_avatar(bot, user_id, 96)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("No pude traer el avatar: %s", exc)
+    elif avatar_chat_id and with_avatar:
+        row.avatar = await _chat_avatar(bot, avatar_chat_id)
 
     if with_media and _has_media(message):
         try:
@@ -760,49 +829,52 @@ async def _row_from_message(
     return row
 
 
+async def _render_rows(bot, rows: list[_Row], bg, as_image: bool) -> io.BytesIO:
+    """Descarga emojis unicode necesarios y dibuja las tarjetas (hilo aparte)."""
+    texts = [t for r in rows for t in (r.name, r.text, r.title or "", r.role_label or "")]
+    clusters = _collect_emoji_clusters(*texts)
+    try:
+        unicode_images = await fetch_unicode_emoji_images(clusters) if clusters else {}
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("No pude traer las imágenes de emoji unicode: %s", exc)
+        unicode_images = {}
+
+    def _sync() -> io.BytesIO:
+        card = _render_quote_card(rows, bg, rounded=not as_image, unicode_images=unicode_images)
+        return _to_bytes(card, as_webp=not as_image)
+
+    return await asyncio.to_thread(_sync)
+
 
 # --------------------------------------------------------------------- #
-# Render principal — burbuja de chat con "cola" (estilo Telegram), un
-# único avatar semi-superpuesto en la esquina inferior izquierda de la
-# ÚLTIMA burbuja, y (si /q <n> se usó) varias burbujas del mismo
-# remitente apiladas y conectadas, tal como agrupa Telegram los mensajes
-# consecutivos de una misma persona. Nada de tarjetas separadas ni
-# barras de color: es el mismo diseño de siempre, solo que ahora también
-# sabe dibujar avatar, miniaturas, adjuntos, reenvíos y vista previa de
-# respuesta dentro de esa misma burbuja.
+# Render principal — tarjetas redondeadas con sombra sobre un fondo con
+# degradado morado/azul. Cada mensaje es una tarjeta con avatar (o
+# iniciales), nombre con su tipografía Unicode, título del grupo
+# (owner / admin / personalizado), texto con emojis normales y premium,
+# y miniaturas/adjuntos. El último mensaje es la tarjeta clara
+# (principal/respuesta); los anteriores son tarjetas oscuras de cristal.
 # --------------------------------------------------------------------- #
 _CANVAS_SIDE = 512
-_OUTER_MARGIN = 24
-_AVATAR_SIZE = 72
-_AVATAR_GAP = 12  # espacio libre entre el avatar y la burbuja (ya NO se superponen)
-_BUBBLE_LEFT = _OUTER_MARGIN + _AVATAR_SIZE + _AVATAR_GAP
-_BUBBLE_MAX_RIGHT = _CANVAS_SIDE - _OUTER_MARGIN
-_BUBBLE_MAX_W = _BUBBLE_MAX_RIGHT - _BUBBLE_LEFT
-_BUBBLE_RADIUS = 30
-_BUBBLE_GAP = 7
-_PAD_X = 26
-_PAD_TOP = 18
-_PAD_BOTTOM = 20
-_MIN_BUBBLE_W = 150
-
-_NAME_SIZE = 32
-_TEXT_SIZE = 30
+_MARGIN = 18
+_GAP = 12
+_CARD_RADIUS = 26
+_CARD_PAD = 18
+_CARD_W = _CANVAS_SIDE - _MARGIN * 2
+_AVATAR_SIZE = 56
+_NAME_SIZE = 24
+_TITLE_SIZE = 15
+_TEXT_SIZE = 26
 _LINE_SPACING = 1.3
-_MAX_LINES = 8
-_NAME_TEXT_GAP = 10
+_FORWARD_LABEL_SIZE = 17
+_MEDIA_MAX_H = 200
+_ATTACHMENT_H = 70
+_GRAD_TOP = (112, 58, 214)
+_GRAD_BOTTOM = (38, 96, 232)
 
-_REPLY_PREVIEW_NAME_SIZE = 20
-_REPLY_PREVIEW_TEXT_SIZE = 20
-_REPLY_PREVIEW_PAD = 12
-_FORWARD_LABEL_SIZE = 18
-_MEDIA_MAX_H = 230
-_ATTACHMENT_H = 76
+_ROLE_COLORS = {"owner": (232, 168, 40), "admin": (46, 160, 110)}
 
 
 def _panel_color(bg: tuple[int, int, int]) -> tuple[int, int, int]:
-    """Un tono ligeramente distinto al fondo, para paneles internos
-    (vista previa de respuesta, tarjeta de adjunto) — más claro sobre
-    fondos oscuros, más oscuro sobre fondos claros, para que se note."""
     if _text_is_light(bg):
         return tuple(max(0, c - 16) for c in bg)  # type: ignore[return-value]
     return tuple(min(255, c + 16) for c in bg)  # type: ignore[return-value]
@@ -815,245 +887,202 @@ def _row_accent(seed: int, bg: tuple[int, int, int]) -> tuple[int, int, int]:
     return color
 
 
-@dataclass(slots=True)
-class _Segment:
-    """Una burbuja dentro de la pila (una por mensaje)."""
-    name: str
-    seed: int
-    show_name: bool
-    lines: list[tuple[str, int]]          # (línea, índice_en_texto_original) — para emojis premium
-    emoji_spans: list[tuple[int, int, str]] = field(default_factory=list)
-    emoji_images: dict[str, Optional[Image.Image]] = field(default_factory=dict)
-    forwarded_from: Optional[str] = None
-    reply_preview: Optional[_ReplyPreview] = None
-    media: Optional[MediaThumb] = None
-    attachment: Optional[_Attachment] = None
-    is_last: bool = False
+def _initials(name: str) -> str:
+    parts = [p for p in name.split() if any(ch.isalnum() for ch in p)]
+    letters = []
+    for p in parts[:2]:
+        for ch in p:
+            if ch.isalnum():
+                letters.append(ch.upper())
+                break
+    return "".join(letters) or "?"
 
 
-def _build_segments(
-    rows: list[_Row],
-    reply_preview: Optional[_ReplyPreview],
-    draw: ImageDraw.ImageDraw,
-    name_font: ImageFont.FreeTypeFont,
-    text_font: ImageFont.FreeTypeFont,
-    max_text_width: int,
-) -> list[_Segment]:
-    segments: list[_Segment] = []
-    prev_seed: Optional[int] = None
-    for i, row in enumerate(rows):
-        is_last = i == len(rows) - 1
-        show_name = prev_seed is None or row.seed != prev_seed
-        prev_seed = row.seed
+def _gradient(size: tuple[int, int], c1, c2) -> Image.Image:
+    w, h = size
+    mask = Image.linear_gradient("L").resize((w, h))
+    return Image.composite(Image.new("RGBA", size, (*c2, 255)), Image.new("RGBA", size, (*c1, 255)), mask)
 
-        lines = (
-            _wrap_preserving_emoji_spans(draw, row.text, text_font, max_text_width, _MAX_LINES)
-            if row.text.strip()
-            else []
+
+def _background(w: int, h: int, bg: Optional[tuple[int, int, int]]) -> Image.Image:
+    c1, c2 = (_GRAD_TOP, _GRAD_BOTTOM) if bg is None else (bg, tuple(min(255, c + 70) for c in bg))
+    base = _gradient((w, h), c1, c2)
+    glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse((-w // 3, -h // 3, w // 2, h // 2), fill=(190, 140, 255, 90))
+    gd.ellipse((w // 2, h // 2, w + w // 3, h + h // 3), fill=(80, 200, 255, 80))
+    glow = glow.filter(ImageFilter.GaussianBlur(60))
+    return Image.alpha_composite(base, glow)
+
+
+def _row_metrics(row: _Row, draw, fonts: dict, max_lines: int, media_max_h: int) -> dict:
+    inner_w = _CARD_W - _CARD_PAD * 2
+    m: dict = {"lines": []}
+    h = _CARD_PAD
+    h += _AVATAR_SIZE + 10
+    if row.forwarded_from:
+        h += _FORWARD_LABEL_SIZE + 8
+    if row.text.strip():
+        m["lines"] = _wrap_preserving_emoji_spans(
+            draw, row.text.replace("\n", " "), fonts["text"], inner_w, max_lines
         )
-        segments.append(
-            _Segment(
-                name=row.name,
-                seed=row.seed,
-                show_name=show_name,
-                lines=lines,
-                emoji_spans=row.emoji_spans if is_last else [],
-                emoji_images=row.emoji_images if is_last else {},
-                forwarded_from=row.forwarded_from if is_last else None,
-                reply_preview=reply_preview if is_last else None,
-                media=row.media if is_last else None,
-                attachment=row.attachment if is_last else None,
-                is_last=is_last,
-            )
-        )
-    return segments
+        h += len(m["lines"]) * int(_TEXT_SIZE * _LINE_SPACING)
+    m["media"] = None
+    if row.media is not None:
+        fitted = fit_within(row.media.image, inner_w, media_max_h)
+        m["media"] = rounded_crop(fitted, fitted.size[0], fitted.size[1], 16)
+        h += m["media"].size[1] + 10
+    elif row.attachment is not None:
+        h += _ATTACHMENT_H
+    h += _CARD_PAD - 4
+    m["h"] = h
+    return m
 
 
-def _segment_metrics(
-    seg: _Segment,
-    draw: ImageDraw.ImageDraw,
-    name_font: ImageFont.FreeTypeFont,
-    text_font: ImageFont.FreeTypeFont,
-    small_font: ImageFont.FreeTypeFont,
-    small_bold_font: ImageFont.FreeTypeFont,
-    italic_font: ImageFont.FreeTypeFont,
-    line_h: int,
-) -> tuple[int, int, Optional[Image.Image], list[str]]:
-    """Devuelve (ancho_contenido, alto_total, miniatura_ya_recortada, líneas_de_preview)."""
-    content_w = 0
-    content_h = 0
-
-    if seg.show_name:
-        content_w = max(content_w, int(draw.textlength(seg.name, font=name_font)))
-        content_h += _NAME_SIZE + _NAME_TEXT_GAP
-
-    if seg.forwarded_from:
-        label = f"↪ Reenviado de {seg.forwarded_from}"
-        content_w = max(content_w, int(draw.textlength(label, font=italic_font)))
-        content_h += _FORWARD_LABEL_SIZE + 6
-
-    rp_lines: list[str] = []
-    if seg.reply_preview is not None:
-        rp = seg.reply_preview
-        avail = _BUBBLE_MAX_W - _PAD_X * 2 - _REPLY_PREVIEW_PAD * 2
-        rp_lines = _wrap_and_truncate(draw, rp.text.strip() or " ", small_font, avail, 1)
-        rp_w = max(
-            int(draw.textlength(rp.name, font=small_bold_font)),
-            int(draw.textlength(rp_lines[0], font=small_font)),
-        ) + _REPLY_PREVIEW_PAD * 2 + 10
-        content_w = max(content_w, rp_w)
-        content_h += _REPLY_PREVIEW_NAME_SIZE + 6 + int(_REPLY_PREVIEW_TEXT_SIZE * 1.3) + _REPLY_PREVIEW_PAD + 6
-
-    for line, _idx in seg.lines:
-        content_w = max(content_w, int(draw.textlength(line, font=text_font)))
-    if seg.lines:
-        content_h += len(seg.lines) * line_h
-
-    media_render: Optional[Image.Image] = None
-    if seg.media is not None:
-        avail_w = _BUBBLE_MAX_W - _PAD_X * 2
-        fitted = fit_within(seg.media.image, avail_w, _MEDIA_MAX_H)
-        media_render = rounded_crop(fitted, fitted.size[0], fitted.size[1], 18)
-        content_w = max(content_w, media_render.size[0])
-        content_h += media_render.size[1] + 10
-
-    if seg.attachment is not None and media_render is None:
-        content_w = max(content_w, _BUBBLE_MAX_W - _PAD_X * 2)
-        content_h += _ATTACHMENT_H
-
-    if content_w == 0:
-        content_w = int(draw.textlength(" ", font=text_font)) or 20
-
-    content_w = min(content_w, _BUBBLE_MAX_W - _PAD_X * 2)
-    return content_w, content_h, media_render, rp_lines
+def _draw_avatar(img: Image.Image, row: _Row, x: int, y: int, fonts: dict) -> None:
+    ring = Image.new("RGBA", (_AVATAR_SIZE + 6, _AVATAR_SIZE + 6), (0, 0, 0, 0))
+    ImageDraw.Draw(ring).ellipse((0, 0, _AVATAR_SIZE + 5, _AVATAR_SIZE + 5), fill=(*_accent_color_for(row.seed), 255))
+    img.alpha_composite(ring, (x - 3, y - 3))
+    if row.avatar is not None:
+        av = row.avatar.convert("RGBA").resize((_AVATAR_SIZE, _AVATAR_SIZE), Image.LANCZOS)
+        img.alpha_composite(av, (x, y))
+        return
+    c = _accent_color_for(row.seed)
+    disk = _gradient((_AVATAR_SIZE, _AVATAR_SIZE), c, tuple(max(0, v - 70) for v in c))
+    mask = Image.new("L", (_AVATAR_SIZE, _AVATAR_SIZE), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, _AVATAR_SIZE - 1, _AVATAR_SIZE - 1), fill=255)
+    img.paste(disk, (x, y), mask)
+    d = ImageDraw.Draw(img)
+    txt = _initials(row.name)
+    f = fonts["initials"]
+    tw = d.textlength(txt, font=f)
+    d.text((x + (_AVATAR_SIZE - tw) / 2, y + (_AVATAR_SIZE - f.size) / 2 - 2), txt, font=f, fill=(255, 255, 255))
 
 
 def _render_quote_card(
     rows: list[_Row],
-    bg: tuple[int, int, int],
+    bg: Optional[tuple[int, int, int]],
     rounded: bool,
-    reply_preview: Optional[_ReplyPreview],
+    reply_preview: Optional[_ReplyPreview] = None,
     unicode_images: Optional[dict[str, Optional[Image.Image]]] = None,
 ) -> Image.Image:
     if not rows:
         rows = [_Row(name="Usuario", text="", seed=0)]
     unicode_images = unicode_images or {}
+    n = len(rows)
+    max_lines = 8 if n == 1 else max(2, 10 // n)
+    media_max_h = _MEDIA_MAX_H if n == 1 else 120
 
-    text_color = (30, 30, 32) if _text_is_light(bg) else (245, 245, 245)
-    muted = tuple((m + b) // 2 for m, b in zip(text_color, bg))
-
-    name_font = _load_font(_BOLD_FONT_PATHS, _NAME_SIZE)
-    text_font = _load_font(_REGULAR_FONT_PATHS, _TEXT_SIZE)
-    small_font = _load_font(_REGULAR_FONT_PATHS, _REPLY_PREVIEW_TEXT_SIZE)
-    small_bold_font = _load_font(_BOLD_FONT_PATHS, _REPLY_PREVIEW_NAME_SIZE)
-    italic_font = _load_font(_ITALIC_FONT_PATHS or _REGULAR_FONT_PATHS, _FORWARD_LABEL_SIZE)
-    icon_font = _load_font(_REGULAR_FONT_PATHS, 30)
+    fonts = {
+        "name": _load_font(_BOLD_FONT_PATHS, _NAME_SIZE),
+        "text": _load_font(_REGULAR_FONT_PATHS, _TEXT_SIZE),
+        "title": _load_font(_BOLD_FONT_PATHS, _TITLE_SIZE),
+        "small": _load_font(_REGULAR_FONT_PATHS, 20),
+        "small_bold": _load_font(_BOLD_FONT_PATHS, 20),
+        "italic": _load_font(_ITALIC_FONT_PATHS or _REGULAR_FONT_PATHS, _FORWARD_LABEL_SIZE),
+        "icon": _load_font(_REGULAR_FONT_PATHS, 30),
+        "initials": _load_font(_BOLD_FONT_PATHS, 24),
+    }
     emoji_font = _load_color_emoji_font()
+    probe_draw = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    metrics = [_row_metrics(r, probe_draw, fonts, max_lines, media_max_h) for r in rows]
+
+    total_h = _MARGIN * 2 + sum(m["h"] for m in metrics) + _GAP * (n - 1)
+    total_h = max(150, int(total_h))
+    img = _background(_CANVAS_SIDE, total_h, bg)
 
     line_h = int(_TEXT_SIZE * _LINE_SPACING)
-    max_text_width = _BUBBLE_MAX_W - _PAD_X * 2
+    y = _MARGIN
+    for i, (row, m) in enumerate(zip(rows, metrics)):
+        is_main = i == n - 1
+        x0, y0, x1, y1 = _MARGIN, y, _MARGIN + _CARD_W, y + m["h"]
 
-    probe = Image.new("RGBA", (10, 10))
-    probe_draw = ImageDraw.Draw(probe)
+        # sombra suave
+        shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        ImageDraw.Draw(shadow).rounded_rectangle((x0, y0 + 6, x1, y1 + 6), radius=_CARD_RADIUS, fill=(10, 8, 40, 120))
+        img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(10)))
 
-    segments = _build_segments(rows, reply_preview, probe_draw, name_font, text_font, max_text_width)
-
-    metrics = []
-    for seg in segments:
-        content_w, content_h, media_render, rp_lines = _segment_metrics(
-            seg, probe_draw, name_font, text_font, small_font, small_bold_font, italic_font, line_h
-        )
-        bubble_w = max(_MIN_BUBBLE_W, content_w + _PAD_X * 2)
-        bubble_h = content_h + _PAD_TOP + _PAD_BOTTOM
-        metrics.append((bubble_w, bubble_h, media_render, rp_lines))
-
-    total_h = _OUTER_MARGIN + sum(m[1] for m in metrics) + _BUBBLE_GAP * (len(metrics) - 1) + _OUTER_MARGIN
-    total_h += _AVATAR_SIZE // 2  # espacio para que el avatar no se corte abajo
-    canvas_h = min(_CANVAS_SIDE, max(140, int(total_h)))
-
-    img = Image.new("RGBA", (_CANVAS_SIDE, canvas_h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-
-    y = _OUTER_MARGIN
-    last_bottom = y
-    for i, (seg, (bubble_w, bubble_h, media_render, rp_lines)) in enumerate(zip(segments, metrics)):
-        accent = _row_accent(seg.seed, bg)
-        x0, y0 = _BUBBLE_LEFT, y
-        x1, y1 = _BUBBLE_LEFT + bubble_w, y + bubble_h
-        if rounded:
-            draw.rounded_rectangle((x0, y0, x1, y1), radius=_BUBBLE_RADIUS, fill=(*bg, 255))
+        # tarjeta: clara para la principal/respuesta, cristal oscuro para el resto
+        layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        ld = ImageDraw.Draw(layer)
+        if is_main:
+            ld.rounded_rectangle((x0, y0, x1, y1), radius=_CARD_RADIUS, fill=(255, 255, 255, 240))
+            text_color, muted, name_bg = (28, 28, 42), (112, 112, 140), (255, 255, 255)
         else:
-            draw.rectangle((x0, y0, x1, y1), fill=(*bg, 255))
-
-        ty = y0 + _PAD_TOP
-        tx = x0 + _PAD_X
-
-        if seg.show_name:
-            _draw_rich_text(
-                draw, (tx, ty), seg.name, 0, name_font, emoji_font,
-                accent, [], {}, unicode_images, img,
+            ld.rounded_rectangle(
+                (x0, y0, x1, y1), radius=_CARD_RADIUS, fill=(24, 18, 60, 175),
+                outline=(255, 255, 255, 70), width=2,
             )
-            ty += _NAME_SIZE + _NAME_TEXT_GAP
+            text_color, muted, name_bg = (246, 246, 255), (190, 190, 222), (24, 18, 60)
+        img.alpha_composite(layer)
+        draw = ImageDraw.Draw(img)
+        accent = _row_accent(row.seed, name_bg)
 
-        if seg.forwarded_from:
-            draw.text((tx, ty), f"↪ Reenviado de {seg.forwarded_from}", font=italic_font, fill=muted)
-            ty += _FORWARD_LABEL_SIZE + 6
+        tx = x0 + _CARD_PAD
+        ty = y0 + _CARD_PAD
 
-        if seg.reply_preview is not None:
-            rp = seg.reply_preview
-            rp_accent = _row_accent(rp.seed, bg)
-            panel_bg = _panel_color(bg)
-            panel_h = _REPLY_PREVIEW_NAME_SIZE + 6 + int(_REPLY_PREVIEW_TEXT_SIZE * 1.3) + _REPLY_PREVIEW_PAD
-            panel_w = bubble_w - _PAD_X * 2
-            draw.rounded_rectangle((tx, ty, tx + panel_w, ty + panel_h), radius=10, fill=(*panel_bg, 255))
-            draw.rounded_rectangle(
-                (tx + 6, ty + 6, tx + 9, ty + panel_h - 6), radius=2, fill=(*rp_accent, 255)
-            )
-            _draw_rich_text(
-                draw, (tx + 16, ty + 6), rp.name, 0, small_bold_font, emoji_font,
-                rp_accent, [], {}, unicode_images, img,
-            )
-            rp_text = rp_lines[0] if rp_lines else ""
-            _draw_rich_text(
-                draw, (tx + 16, ty + 6 + _REPLY_PREVIEW_NAME_SIZE + 4), rp_text, 0, small_font, emoji_font,
-                muted, [], {}, unicode_images, img,
-            )
-            ty += panel_h + 6
+        # cabecera: avatar + nombre + título + etiqueta de rol
+        _draw_avatar(img, row, tx, ty, fonts)
+        draw = ImageDraw.Draw(img)
+        hx = tx + _AVATAR_SIZE + 14
+        chip_w = 0
+        if row.role_label:
+            lab = row.role_label.upper()
+            lw = int(draw.textlength(lab, font=fonts["title"])) + 20
+            chip_w = lw + 8
+            cx1 = x1 - _CARD_PAD
+            draw.rounded_rectangle((cx1 - lw, ty, cx1, ty + 24), radius=12, fill=(*accent, 255))
+            draw.text((cx1 - lw + 10, ty + 3), lab, font=fonts["title"], fill=(255, 255, 255))
+        name_avail = x1 - _CARD_PAD - hx - chip_w
+        name_txt = _wrap_and_truncate(draw, row.name, fonts["name"], name_avail, 1)[0]
+        name_y = ty + (2 if row.title else 14)
+        _draw_rich_text(draw, (hx, name_y), name_txt, 0, fonts["name"], emoji_font, accent, [], {}, unicode_images, img)
+        if row.title:
+            ttxt = _wrap_and_truncate(draw, row.title, fonts["title"], 200, 1)[0]
+            tw = int(draw.textlength(ttxt, font=fonts["title"])) + 18
+            pill = _ROLE_COLORS.get(row.title.lower(), accent)
+            py = ty + 32
+            draw.rounded_rectangle((hx, py, hx + tw, py + 22), radius=11, fill=(*pill, 255))
+            _draw_rich_text(draw, (hx + 9, py + 2), ttxt, 0, fonts["title"], emoji_font, (255, 255, 255), [], {}, unicode_images, img)
+        ty += _AVATAR_SIZE + 10
 
-        for line, idx in seg.lines:
+        if row.forwarded_from:
+            draw.text((tx, ty), f"↪ Reenviado de {row.forwarded_from}", font=fonts["italic"], fill=muted)
+            ty += _FORWARD_LABEL_SIZE + 8
+
+        for line, idx in m["lines"]:
             _draw_rich_text(
-                draw, (tx, ty), line, idx, text_font, emoji_font,
-                text_color, seg.emoji_spans, seg.emoji_images, unicode_images, img,
+                draw, (tx, ty), line, idx, fonts["text"], emoji_font,
+                text_color, row.emoji_spans, row.emoji_images, unicode_images, img,
             )
             ty += line_h
 
-        if media_render is not None:
-            img.paste(media_render, (tx, ty), media_render)
-            ty += media_render.size[1] + 10
-        elif seg.attachment is not None:
-            att = seg.attachment
-            panel_bg = _panel_color(bg)
-            card_w = bubble_w - _PAD_X * 2
-            draw.rounded_rectangle((tx, ty, tx + card_w, ty + _ATTACHMENT_H - 8), radius=14, fill=(*panel_bg, 255))
-            draw.text((tx + 14, ty + 14), att.icon, font=icon_font, fill=text_color)
-            title_lines = _wrap_and_truncate(draw, att.title, small_bold_font, card_w - 70, 1)
-            draw.text((tx + 60, ty + 10), title_lines[0], font=small_bold_font, fill=text_color)
+        if m["media"] is not None:
+            img.alpha_composite(m["media"], (tx, ty))
+        elif row.attachment is not None:
+            att = row.attachment
+            card_w = _CARD_W - _CARD_PAD * 2
+            panel = (230, 228, 246) if is_main else (60, 50, 110)
+            draw.rounded_rectangle((tx, ty, tx + card_w, ty + _ATTACHMENT_H - 8), radius=14, fill=(*panel, 255))
+            draw.text((tx + 14, ty + 14), att.icon, font=fonts["icon"], fill=text_color)
+            tl = _wrap_and_truncate(draw, att.title, fonts["small_bold"], card_w - 70, 1)
+            draw.text((tx + 60, ty + 10), tl[0], font=fonts["small_bold"], fill=text_color)
             if att.subtitle:
-                sub_lines = _wrap_and_truncate(draw, att.subtitle, small_font, card_w - 70, 1)
-                draw.text((tx + 60, ty + 10 + _REPLY_PREVIEW_NAME_SIZE + 4), sub_lines[0], font=small_font, fill=muted)
+                sl = _wrap_and_truncate(draw, att.subtitle, fonts["small"], card_w - 70, 1)
+                draw.text((tx + 60, ty + 36), sl[0], font=fonts["small"], fill=muted)
 
-        last_bottom = y1
-        y = y1 + _BUBBLE_GAP
+        y = y1 + _GAP
 
-    # avatar: un único círculo, apoyado por completo A LA IZQUIERDA de la
-    # burbuja (sin superponerse), alineado por abajo con la ÚLTIMA burbuja.
-    main_row = rows[-1]
-    if main_row.avatar is not None:
-        avatar_resized = main_row.avatar.resize((_AVATAR_SIZE, _AVATAR_SIZE), Image.LANCZOS)
-        ax = _OUTER_MARGIN
-        ay = last_bottom - _AVATAR_SIZE
-        img.paste(avatar_resized, (ax, ay), avatar_resized)
+    if img.size[1] > _CANVAS_SIDE:  # Telegram: ningún lado de un sticker puede pasar de 512
+        scale = _CANVAS_SIDE / img.size[1]
+        img = img.resize((max(1, round(img.size[0] * scale)), _CANVAS_SIDE), Image.LANCZOS)
 
+    if rounded:
+        mask = Image.new("L", img.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, img.size[0] - 1, img.size[1] - 1), radius=34, fill=255)
+        out = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        out.paste(img, (0, 0), mask)
+        img = out
     return img
 
 
@@ -1089,7 +1118,11 @@ async def q_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     except Exception:  # noqa: BLE001
         pass
 
-    main_row = await _row_from_message(bot, target, with_avatar=True, with_media=True)
+    is_r = reply_mode and target.reply_to_message is not None
+    main_row = await _row_from_message(
+        bot, target, with_avatar=True, with_media=True, chat_id=chat.id,
+        role_label="Respuesta" if is_r else None,
+    )
     if not main_row.text and main_row.attachment is None and main_row.media is None:
         await message.reply_text(
             error("Ese mensaje no tiene nada que pueda citar (texto, imagen, etc.).")
@@ -1098,40 +1131,34 @@ async def q_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     rows: list[_Row] = []
     if count > 0:
-        stubs = get_previous(chat.id, target.message_id, count)
-        for stub in stubs:
+        for stub in get_previous(chat.id, target.message_id, count):
             text = (stub.text or "").strip()
             if text:
-                rows.append(_Row(name=_sanitize_text(stub.name) or "Usuario", text=_sanitize_text(text), seed=stub.user_id))
+                r = _Row(name=_sanitize_text(stub.name) or "Usuario", text=_sanitize_text(text), seed=stub.user_id)
+                if stub.user_id:
+                    r.title = await _member_title(bot, chat.id, stub.user_id)
+                    try:
+                        r.avatar = await fetch_avatar(bot, stub.user_id, 96)
+                    except Exception:  # noqa: BLE001
+                        pass
+                rows.append(r)
 
-    # /q r: si el mensaje citado a su vez respondía a otro mensaje, ese
-    # mensaje "padre" se agrega como una burbuja completa más (con su
-    # propio nombre, texto y adjuntos si tiene, igual que el resto de la
-    # conversación) justo antes de la burbuja principal, para que el
-    # sticker muestre ambos mensajes con el mismo estilo visual del bot.
-    if reply_mode and target.reply_to_message:
-        parent_row = await _row_from_message(bot, target.reply_to_message, with_avatar=False, with_media=True)
+    # /q r: UN solo sticker con el mensaje original (arriba, tarjeta oscura)
+    # y la respuesta (abajo, tarjeta clara), cada uno con su avatar/nombre/título.
+    if is_r:
+        parent_row = await _row_from_message(
+            bot, target.reply_to_message, with_avatar=True, with_media=True,
+            chat_id=chat.id, role_label="Original",
+        )
         if parent_row.text or parent_row.attachment is not None or parent_row.media is not None:
             rows.append(parent_row)
+        else:
+            main_row.role_label = None
 
     rows.append(main_row)
 
-    texts_to_scan = [t for row in rows for t in (row.name, row.text)]
-    clusters = _collect_emoji_clusters(*texts_to_scan)
     try:
-        unicode_images = await fetch_unicode_emoji_images(clusters) if clusters else {}
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("No pude traer las imágenes de emoji unicode: %s", exc)
-        unicode_images = {}
-
-    try:
-        def _render_sync() -> io.BytesIO:
-            card = _render_quote_card(
-                rows, bg, rounded=not as_image, reply_preview=None, unicode_images=unicode_images
-            )
-            return _to_bytes(card, as_webp=not as_image)
-
-        buf = await asyncio.to_thread(_render_sync)
+        buf = await _render_rows(bot, rows, bg, as_image)
     except Exception as exc:  # noqa: BLE001
         logger.exception("Error generando la tarjeta de cita: %s", exc)
         await message.reply_text(error("No pude generar la cita, intenta de nuevo."))
@@ -1145,3 +1172,65 @@ async def q_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     except TelegramError as exc:
         logger.warning("Error enviando la cita: %s", exc)
         await message.reply_text(error(f"No pude enviar la cita: {exc}"))
+
+
+# --------------------------------------------------------------------- #
+# Enlaces t.me/... a mensajes -> sticker en el mismo grupo.
+# La Bot API no permite leer un mensaje por ID, así que se reenvía
+# temporalmente al mismo chat (solo funciona si el bot es miembro del chat
+# de origen y el contenido no está protegido), se lee y se borra de inmediato.
+# --------------------------------------------------------------------- #
+_TG_LINK_RE = re.compile(
+    r"(?:https?://)?(?:t|telegram)\.me/(?:c/(\d+)|([A-Za-z]\w{3,}))((?:/\d+){1,2})(?:\?\S*)?",
+    re.IGNORECASE,
+)
+_RESERVED = {"joinchat", "addstickers", "addemoji", "addtheme", "share", "proxy", "socks", "boost"}
+
+
+async def telegram_link_sticker(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    chat = update.effective_chat
+    if not message or not chat or (message.from_user and message.from_user.is_bot):
+        return
+    text = message.text or message.caption or ""
+    seen: set[tuple] = set()
+    for m in _TG_LINK_RE.finditer(text):
+        cid, uname, tail = m.group(1), m.group(2), m.group(3)
+        if uname and uname.lower() in _RESERVED:
+            continue
+        src = int(f"-100{cid}") if cid else f"@{uname}"
+        mid = int(tail.strip("/").split("/")[-1])
+        if (src, mid) in seen:
+            continue
+        seen.add((src, mid))
+        if len(seen) > 3:
+            break
+
+        fwd = None
+        try:
+            fwd = await context.bot.forward_message(
+                chat_id=chat.id, from_chat_id=src, message_id=mid, disable_notification=True,
+                message_thread_id=message.message_thread_id if message.is_topic_message else None,
+            )
+        except TelegramError as exc:
+            logger.debug("Sin acceso al mensaje %s/%s: %s", src, mid, exc)
+            continue
+        try:
+            src_chat_id = getattr(getattr(fwd, "forward_origin", None), "chat", None)
+            src_chat_id = src_chat_id.id if src_chat_id else (src if isinstance(src, int) else None)
+            row = await _row_from_message(
+                context.bot, fwd, with_avatar=True, with_media=True,
+                chat_id=src_chat_id, unwrap_forward=True,
+            )
+        finally:
+            try:
+                await fwd.delete()
+            except TelegramError:
+                pass
+        if not row.text and row.attachment is None and row.media is None:
+            continue
+        try:
+            buf = await _render_rows(context.bot, [row], None, False)
+            await message.reply_sticker(buf)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("No pude generar/enviar el sticker del enlace: %s", exc)

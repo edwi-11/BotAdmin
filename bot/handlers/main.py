@@ -106,7 +106,7 @@ from handlers.moderation import (
 from handlers.recurring import LOCAL_FILE_PREFIX
 from handlers.recurring import _send_content as _send_broadcast_content
 from handlers.recurring import load_all_recurring_jobs, recurring_callback, try_consume_draft_input
-from handlers.quote_sticker import q_command
+from handlers.quote_sticker import q_command, telegram_link_sticker
 from handlers.owner_groups import grupos_callback, grupos_command, salirgrupo_command
 from handlers.remote_control import (
     owner_command,
@@ -750,6 +750,13 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("npin", npin_command))
     application.add_handler(CommandHandler("send", send_command))
     application.add_handler(CommandHandler("q", q_command))
+    application.add_handler(
+        MessageHandler(
+            (filters.TEXT | filters.CAPTION) & filters.ChatType.GROUPS & filters.Regex(r"(?i)(?:t|telegram)\.me/"),
+            telegram_link_sticker,
+        ),
+        group=8,
+    )
     application.add_handler(CommandHandler("free", free_command))
     application.add_handler(CommandHandler("unfree", unfree_command))
     application.add_handler(CommandHandler("freelist", freelist_command))
