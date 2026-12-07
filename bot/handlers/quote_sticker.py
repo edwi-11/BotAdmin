@@ -780,6 +780,19 @@ def _has_media(message: Message) -> bool:
     )
 
 
+def _realign_spans(raw: str, clean: str, spans: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
+    """Los offsets de los emojis premium se calcularon sobre el texto crudo;
+    tras sanear (strip, caracteres descartados) se reubican en el texto limpio."""
+    out, cur = [], 0
+    for st, en, eid in spans:
+        frag = raw[st:en]
+        i = clean.find(frag, cur) if frag else -1
+        if i >= 0:
+            out.append((i, i + len(frag), eid))
+            cur = i + len(frag)
+    return out
+
+
 async def _member_title(bot, chat_id, user_id) -> Optional[str]:
     """owner / admin / título personalizado dentro del grupo (None si es miembro normal)."""
     try:
@@ -858,6 +871,8 @@ async def _row_from_message(
 
     text = _sanitize_text(raw_text) or _sanitize_text(describe_media(message))
     spans = _custom_emoji_spans(raw_text, entities) if raw_text else []
+    if spans:
+        spans = _realign_spans(raw_text, text, spans)
 
     emoji_images: dict[str, Optional[Image.Image]] = {}
     if spans:

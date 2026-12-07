@@ -109,20 +109,30 @@ def fit_within(img: Image.Image, max_w: int, max_h: int) -> Image.Image:
 # Foto de perfil
 # --------------------------------------------------------------------- #
 async def fetch_avatar(bot: Bot, user_id: int, size: int) -> Optional[Image.Image]:
-    """Foto de perfil circular del usuario, o None si no tiene / falla la descarga."""
+    """Foto de perfil circular del usuario, o None si no hay ninguna accesible.
+    1) getUserProfilePhotos (respeta la privacidad del usuario);
+    2) si no hay, la foto pública que devuelve getChat (funciona con
+       usuarios/canales que el bot puede ver)."""
     try:
         photos = await bot.get_user_profile_photos(user_id, limit=1)
+        if photos and photos.total_count and photos.photos:
+            img = await _download_image(bot, photos.photos[0][-1].file_id)
+            if img is not None:
+                return circular_crop(img, size)
     except TelegramError as exc:
         logger.debug("No pude pedir la foto de perfil de %s: %s", user_id, exc)
-        return None
-    if not photos or photos.total_count == 0:
-        return None
 
-    largest: PhotoSize = photos.photos[0][-1]
-    img = await _download_image(bot, largest.file_id)
-    if img is None:
-        return None
-    return circular_crop(img, size)
+    try:
+        info = await bot.get_chat(user_id)
+        photo = getattr(info, "photo", None)
+        if photo:
+            for fid in (photo.big_file_id, photo.small_file_id):
+                img = await _download_image(bot, fid)
+                if img is not None:
+                    return circular_crop(img, size)
+    except TelegramError as exc:
+        logger.debug("getChat sin foto para %s: %s", user_id, exc)
+    return None
 
 
 # --------------------------------------------------------------------- #
@@ -208,7 +218,13 @@ async def fetch_custom_emoji_images(bot: Bot, entities: list[MessageEntity]) -> 
 
     for sticker in stickers:
         if sticker.is_animated or sticker.is_video:
-            continue  # ver docstring: no rasterizable sin rlottie/ffmpeg
+            # No rasterizable sin rlottie/ffmpeg: se usa la miniatura estática
+            # que Telegram adjunta al emoji premium animado.
+            thumb = getattr(sticker, "thumbnail", None)
+            img = await _download_image(bot, thumb.file_id) if thumb else None
+            if img:
+                result[sticker.custom_emoji_id] = img
+            continue
         img = await _download_image(bot, sticker.file_id)
         if img:
             result[sticker.custom_emoji_id] = img
