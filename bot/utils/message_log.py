@@ -30,6 +30,7 @@ class MessageStub:
     name: str
     username: Optional[str]
     text: str
+    msg: Optional[Message] = None
 
 
 _LOG: dict[int, "deque[MessageStub]"] = {}
@@ -91,12 +92,22 @@ def record(message: Optional[Message]) -> None:
         name=name,
         username=username,
         text=describe_media(message),
+        msg=message,
     )
 
     buf = _LOG.setdefault(message.chat.id, deque(maxlen=_MAX_PER_CHAT))
     if buf and buf[-1].message_id == stub.message_id:
         return  # ya lo teníamos (update duplicado, ej. edición reprocesada)
     buf.append(stub)
+
+
+def get_stub(chat_id: int, message_id: int) -> Optional[MessageStub]:
+    """Mensaje recordado por id (guarda el Message original, que sí trae su
+    `reply_to_message`; la Bot API NO lo incluye al leer un mensaje respondido)."""
+    for stub in reversed(_LOG.get(chat_id) or ()):
+        if stub.message_id == message_id:
+            return stub
+    return None
 
 
 def get_previous(chat_id: int, message_id: int, count: int) -> list[MessageStub]:
