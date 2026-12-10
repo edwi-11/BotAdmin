@@ -498,6 +498,11 @@ if (tg) tg.BackButton.onClick(() => S.view === 'gl' ? glLeave() : go('panel'));
 
 // ---------------- Inicio ----------------
 (async function init() {
+  const startParam = tg?.initDataUnsafe?.start_param || '';
+  if (startParam.startsWith('stickers_')) {
+    const gid = startParam.slice('stickers_'.length);
+    if (/^-?\\d+$/.test(gid)) { location.replace('/stickers.html?gid=' + encodeURIComponent(gid)); return; }
+  }
   try {
     S.me = await api('/me');
     S.groups = (await api('/groups', {})).groups;

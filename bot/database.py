@@ -643,6 +643,29 @@ CREATE TABLE IF NOT EXISTS member_events (
 CREATE INDEX IF NOT EXISTS idx_member_events_group ON member_events (group_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_member_events_target ON member_events (group_id, target_id);
 CREATE INDEX IF NOT EXISTS idx_member_events_actor ON member_events (group_id, actor_id);
+
+-- Stickers sociales de CEO: cada publicación conserva su sticker y sus votos.
+CREATE TABLE IF NOT EXISTS quote_stickers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    file_id TEXT NOT NULL,
+    author_id INTEGER,
+    author_name TEXT NOT NULL,
+    source_message_id INTEGER,
+    created_at INTEGER NOT NULL,
+    likes INTEGER NOT NULL DEFAULT 0,
+    dislikes INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_quote_stickers_popular ON quote_stickers(group_id, likes DESC, created_at DESC);
+CREATE TABLE IF NOT EXISTS quote_sticker_votes (
+    sticker_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    vote INTEGER NOT NULL CHECK(vote IN (-1, 1)),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(sticker_id, user_id),
+    FOREIGN KEY(sticker_id) REFERENCES quote_stickers(id) ON DELETE CASCADE
+);
 """
 
 # Columnas que se añadieron después de la primera versión del esquema.

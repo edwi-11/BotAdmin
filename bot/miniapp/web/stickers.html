@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<title>CEO · Stickers</title>
+<style>
+:root{color-scheme:dark;--bg:#11111b;--card:#211d30;--muted:#aaa4bc;--accent:#a77bff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#fff;font:16px system-ui,sans-serif;padding:18px}
+h1{font-size:23px;margin:6px 0 4px}.sub{color:var(--muted);margin:0 0 20px;font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.card{background:var(--card);border:1px solid #383149;border-radius:18px;padding:10px;min-width:0}
+.card img{width:100%;aspect-ratio:1;object-fit:contain;background:#171522;border-radius:12px}
+.name{font-weight:650;margin:9px 2px 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta{color:var(--muted);font-size:13px;margin:0 2px}.votes{display:flex;gap:12px;margin:9px 2px 2px;font-size:14px}
+#status{color:var(--muted);padding:20px 2px}.empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:30px}
+</style></head>
+<body>
+<h1>✨ Stickers de CEO</h1><p class="sub">Los más votados de este grupo</p>
+<div id="status">Cargando stickers…</div><div id="grid" class="grid"></div>
+<script>
+(()=>{const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
+const params=new URLSearchParams(location.search),gid=params.get('gid');
+const status=document.getElementById('status'),grid=document.getElementById('grid');
+if(!gid){status.textContent='No se indicó el grupo.';return}
+const headers={'X-Telegram-Init-Data':tg?.initData||''};
+fetch('/api/stickers/'+encodeURIComponent(gid),{headers}).then(async r=>{if(!r.ok)throw new Error((await r.json()).error||'No se pudo cargar');return r.json()})
+.then(data=>{status.remove();if(!data.stickers.length){grid.innerHTML='<div class="empty">Todavía no hay stickers publicados.</div>';return}
+for(const s of data.stickers){const el=document.createElement('article');el.className='card';
+const img=document.createElement('img');img.src='/api/sticker-file/'+s.id+'?initData='+encodeURIComponent(tg?.initData||'');img.alt='Sticker';
+const name=document.createElement('div');name.className='name';name.textContent=s.author_name||'Usuario';
+const meta=document.createElement('p');meta.className='meta';meta.textContent=new Date(s.created_at*1000).toLocaleDateString();
+const votes=document.createElement('div');votes.className='votes';votes.textContent='👍 '+s.likes+'　👎 '+s.dislikes;
+el.append(img,name,meta,votes);grid.append(el)}
+}).catch(e=>{status.textContent=e.message});
+})();
+</script></body></html>

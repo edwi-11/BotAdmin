@@ -78,10 +78,12 @@ from typing import Optional
 
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
-from telegram import ChatMemberAdministrator, ChatMemberOwner, Message, MessageEntity, Update
+from telegram import (ChatMemberAdministrator, ChatMemberOwner, InlineKeyboardButton,
+                      InlineKeyboardMarkup, Message, MessageEntity, Update)
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
+from config import settings
 from utils.formatting import error
 from utils.message_log import describe_media, get_previous, get_stub
 from utils.telegram_media import (
@@ -97,6 +99,152 @@ from utils.telegram_media import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------
+# Stickers sociales: votos, catálogo Mini App y publicaciones automáticas
+# ---------------------------------------------------------------------
+def _sticker_keyboard(sticker_id: int, likes: int, dislikes: int, group_id: int):
+    rows = [[
+        InlineKeyboardButton(f"👍 {likes}", callback_data=f"qsv:{sticker_id}:1"),
+        InlineKeyboardButton(f"👎 {dislikes}", callback_data=f"qsv:{sticker_id}:-1"),
+    ]]
+    if settings.miniapp_direct_link:
+        base = settings.miniapp_direct_link
+        sep = "&" if "?" in base else "?"
+        url = f"{base}{sep}startapp=stickers_{group_id}"
+        rows.append([InlineKeyboardButton("✨ Abrir Mini App", url=url)])
+    elif settings.miniapp_url.startswith("https://"):
+        url = f"{settings.miniapp_url.rstrip('/')}/stickers.html?gid={group_id}"
+        rows.append([InlineKeyboardButton("✨ Abrir Mini App", url=url)])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _save_sticker_record(context, group_id: int, sent_message, author_id, author_name: str,
+                               source_message_id: int) -> Optional[int]:
+    sticker = getattr(sent_message, "sticker", None)
+    if sticker is None:
+        return None
+    db = context.application.bot_data.get("db")
+    if db is None:
+        return None
+    cur = await db.conn.execute(
+        "INSERT INTO quote_stickers(group_id,message_id,file_id,author_id,author_name,source_message_id,created_at) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (group_id, sent_message.message_id, sticker.file_id, author_id, author_name,
+         source_message_id, int(time.time())),
+    )
+    await db.conn.commit()
+    sid = cur.lastrowid
+    await sent_message.edit_reply_markup(reply_markup=_sticker_keyboard(sid, 0, 0, group_id))
+    return sid
+
+
+async def sticker_vote_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    try:
+        _, raw_id, raw_vote = query.data.split(":")
+        sticker_id, vote = int(raw_id), int(raw_vote)
+        if vote not in (-1, 1):
+            raise ValueError
+    except (ValueError, AttributeError):
+        await query.answer("Voto inválido.", show_alert=True)
+        return
+    db = context.application.bot_data.get("db")
+    if db is None:
+        await query.answer("No disponible.", show_alert=True)
+        return
+    cur = await db.conn.execute("SELECT * FROM quote_stickers WHERE id=?", (sticker_id,))
+    sticker = await cur.fetchone()
+    if sticker is None:
+        await query.answer("Esta publicación ya no existe.", show_alert=True)
+        return
+    cur = await db.conn.execute(
+        "SELECT vote FROM quote_sticker_votes WHERE sticker_id=? AND user_id=?",
+        (sticker_id, query.from_user.id),
+    )
+    previous = await cur.fetchone()
+    if previous and previous["vote"] == vote:
+        await query.answer("Ya habías votado así.")
+        return
+    if previous:
+        await db.conn.execute(
+            "UPDATE quote_sticker_votes SET vote=?,created_at=? WHERE sticker_id=? AND user_id=?",
+            (vote, int(time.time()), sticker_id, query.from_user.id),
+        )
+        await db.conn.execute(
+            "UPDATE quote_stickers SET likes=likes-?, dislikes=dislikes-? WHERE id=?",
+            (1 if previous["vote"] == 1 else 0, 1 if previous["vote"] == -1 else 0, sticker_id),
+        )
+    else:
+        await db.conn.execute(
+            "INSERT INTO quote_sticker_votes(sticker_id,user_id,vote,created_at) VALUES(?,?,?,?)",
+            (sticker_id, query.from_user.id, vote, int(time.time())),
+        )
+    await db.conn.execute(
+        "UPDATE quote_stickers SET likes=likes+?, dislikes=dislikes+? WHERE id=?",
+        (1 if vote == 1 else 0, 1 if vote == -1 else 0, sticker_id),
+    )
+    await db.conn.commit()
+    cur = await db.conn.execute("SELECT likes,dislikes FROM quote_stickers WHERE id=?", (sticker_id,))
+    counts = await cur.fetchone()
+    await query.edit_message_reply_markup(reply_markup=_sticker_keyboard(
+        sticker_id, counts["likes"], counts["dislikes"], sticker["group_id"]))
+    await query.answer("¡Voto registrado!")
+
+
+async def maybe_auto_sticker(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Publica un sticker cada intervalo aleatorio de mensajes del grupo."""
+    message = update.effective_message
+    chat = update.effective_chat
+    if not message or not chat or chat.type not in ("group", "supergroup"):
+        return
+    if not message.from_user or message.from_user.is_bot or message.text and message.text.startswith("/"):
+        return
+    states = context.application.bot_data.setdefault("quote_auto_state", {})
+    state = states.setdefault(chat.id, {"left": random.randint(18, 34)})
+    state["left"] -= 1
+    if state["left"] > 0:
+        return
+    state["left"] = random.randint(18, 34)
+    db = context.application.bot_data.get("db")
+    if db is None:
+        return
+    try:
+        # A veces rescata una publicación popular; otras crea una nueva cita
+        # a partir de un mensaje anterior para que siempre haya descubrimiento.
+        cur = await db.conn.execute(
+            "SELECT file_id,author_id,author_name,source_message_id FROM quote_stickers "
+            "WHERE group_id=? ORDER BY (likes * 1.0 + 1) DESC, created_at DESC LIMIT 25", (chat.id,))
+        popular = await cur.fetchall()
+        if popular and random.random() < 0.55:
+            weights = [max(1, int(r["likes"] or 0) + 1) for r in popular]
+            chosen = random.choices(popular, weights=weights, k=1)[0]
+            sent = await context.bot.send_sticker(
+                chat.id, chosen["file_id"], reply_to_message_id=message.message_id,
+                allow_sending_without_reply=True,
+            )
+            await _save_sticker_record(context, chat.id, sent, chosen["author_id"],
+                                       chosen["author_name"], message.message_id)
+            return
+
+        previous = get_previous(chat.id, message.message_id, 25)
+        candidates = [x for x in previous if x.msg and x.user_id != context.bot.id]
+        if not candidates:
+            return
+        stub = random.choice(candidates)
+        row = await _row_from_message(context.bot, stub.msg, with_avatar=True, with_media=True,
+                                      chat_id=chat.id, with_status=True)
+        if not row.text and row.media is None and row.attachment is None:
+            return
+        buf = await _render_rows(context.bot, [row], None, False)
+        sent = await context.bot.send_sticker(
+            chat.id, buf, reply_to_message_id=stub.message_id,
+            allow_sending_without_reply=True,
+        )
+        await _save_sticker_record(context, chat.id, sent, stub.user_id, stub.name, stub.message_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Publicación automática de sticker omitida: %s", exc)
 
 # --------------------------------------------------------------------- #
 # Fuentes — primero se busca la que viaja EMPAQUETADA con el bot en
@@ -683,7 +831,7 @@ class _ReplyPreview:
     name: str
     text: str
     seed: int
-    avatar: Optional[Image.Image] = None
+    media: Optional[Image.Image] = None
 
 
 @dataclass(slots=True)
@@ -915,16 +1063,17 @@ async def _row_from_message(
 
 
 async def _preview_for(bot, parent: Optional[Message]) -> Optional[_ReplyPreview]:
-    """Panel de 'respondiendo a' (nombre, avatar y texto del mensaje original)."""
+    """Cita compacta: miniatura del contenido original (nunca avatar), nombre y texto."""
     if parent is None or getattr(parent, "forum_topic_created", None):
         return None
-    prow = await _row_from_message(bot, parent, with_avatar=True)
+    prow = await _row_from_message(bot, parent, with_avatar=False, with_media=True)
     text = " ".join(prow.text.split())
     if not text and prow.attachment:
         text = prow.attachment.title
-    if not text:
+    media = prow.media.image.copy() if prow.media is not None else None
+    if not text and media is None:
         return None
-    return _ReplyPreview(name=prow.name, text=text, seed=prow.seed, avatar=prow.avatar)
+    return _ReplyPreview(name=prow.name, text=text, seed=prow.seed, media=media)
 
 
 async def _render_rows(bot, rows: list[_Row], bg, as_image: bool) -> io.BytesIO:
@@ -1057,14 +1206,16 @@ def _measure(row: _Row, draw, fonts: dict, show_name: bool, max_lines: int) -> d
         m["h"] += _FWD_SIZE + 8
     rp = row.reply_preview
     if rp is not None:
-        avail = inner_max - 18 - _RP_AV - 12 - 14
-        m["rp"] = (
-            _wrap_and_truncate(draw, rp.name, fonts["rp_name"], avail, 1)[0],
-            _wrap_and_truncate(draw, rp.text or " ", fonts["rp_text"], avail, 1)[0],
-        )
-        pw = 18 + _RP_AV + 12 + int(max(_tlen(draw, m["rp"][0], font=fonts["rp_name"]), _tlen(draw, m["rp"][1], font=fonts["rp_text"]))) + 14
+        thumb = 42 if rp.media is not None else 0
+        avail = inner_max - 18 - thumb - (10 if thumb else 0) - 14
+        rp_lines = _wrap_and_truncate(draw, rp.text or " ", fonts["rp_text"], avail, 2)
+        m["rp"] = (_wrap_and_truncate(draw, rp.name, fonts["rp_name"], avail, 1)[0], rp_lines)
+        rp_width = max([_tlen(draw, m["rp"][0], font=fonts["rp_name"])] +
+                       [_tlen(draw, line, font=fonts["rp_text"]) for line in rp_lines])
+        pw = 18 + thumb + (10 if thumb else 0) + int(rp_width) + 14
         m["w"] = max(m["w"], min(pw, inner_max))
-        m["h"] += _RP_H + 10
+        m["rp_h"] = max(52 if thumb else 48, 12 + 25 + len(rp_lines) * 22)
+        m["h"] += m["rp_h"] + 10
     if row.text.strip():
         m["lines"] = _wrap_preserving_emoji_spans(draw, row.text.replace("\n", " "), fonts["text"], inner_max, max_lines)
         for line, _i in m["lines"]:
@@ -1188,12 +1339,16 @@ def _render_quote_card(
             _blend_rrect(img, (tx, ty, tx + m["w"], ty + _RP_H), 14, (255, 255, 255, 28))
             draw = ImageDraw.Draw(img)
             draw.rounded_rectangle((tx + 8, ty + 9, tx + 12, ty + _RP_H - 9), radius=2, fill=(*rp_acc, 255))
-            img.alpha_composite(_avatar_tile(rp.avatar, rp.name, rp.seed, _RP_AV), (tx + 20, ty + 10))
-            draw = ImageDraw.Draw(img)
-            rx = tx + 20 + _RP_AV + 12
-            _draw_rich_text(draw, (rx, ty + 8), m["rp"][0], 0, fonts["rp_name"], emoji_font, rp_acc, [], {}, unicode_images, img)
-            _draw_rich_text(draw, (rx, ty + 8 + 25), m["rp"][1], 0, fonts["rp_text"], emoji_font, muted, [], {}, unicode_images, img)
-            ty += _RP_H + 10
+            if rp.media is not None:
+                thumb = rounded_crop(fit_within(rp.media, 42, 42), 42, 42, 8)
+                img.alpha_composite(thumb, (tx + 18, ty + 5))
+                rx = tx + 18 + 42 + 10
+            else:
+                rx = tx + 18
+            _draw_rich_text(draw, (rx, ty + 7), m["rp"][0], 0, fonts["rp_name"], emoji_font, rp_acc, [], {}, unicode_images, img)
+            for line_index, line in enumerate(m["rp"][1]):
+                _draw_rich_text(draw, (rx, ty + 31 + line_index * 22), line, 0, fonts["rp_text"], emoji_font, muted, [], {}, unicode_images, img)
+            ty += m["rp_h"] + 10
 
         for line, idx in m["lines"]:
             _draw_rich_text(
@@ -1220,7 +1375,10 @@ def _render_quote_card(
     l, t, r, b = alpha.getbbox() or (0, 0, *img.size)
     img = img.crop((max(0, l - 4), max(0, t - 4), min(img.width, r + 4), min(img.height, b + 4)))
 
-    if rounded:  # sticker: el lado mayor debe medir 512 (sin pasarse)
+    if rounded:  # zona transparente inferior/derecha para que la hora no tape el contenido
+        safe = Image.new("RGBA", (img.width + 34, img.height + 42), (0, 0, 0, 0))
+        safe.alpha_composite(img, (0, 0))
+        img = safe
         s = min(512 / max(img.size), 1.6)
         img = img.resize((max(1, round(img.width * s)), max(1, round(img.height * s))), Image.LANCZOS)
     else:        # imagen: se apoya sobre el degradado morado/azul
@@ -1310,7 +1468,10 @@ async def q_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if as_image:
             await message.reply_photo(buf, reply_to_message_id=target.message_id)
         else:
-            await message.reply_sticker(buf, reply_to_message_id=target.message_id)
+            sent = await message.reply_sticker(buf, reply_to_message_id=target.message_id)
+            await _save_sticker_record(context, chat.id, sent,
+                                       target.from_user.id if target.from_user else None,
+                                       main_row.name, target.message_id)
     except TelegramError as exc:
         logger.warning("Error enviando la cita: %s", exc)
         await message.reply_text(error(f"No pude enviar la cita: {exc}"))
@@ -1396,7 +1557,9 @@ async def telegram_link_sticker(update: Update, context: ContextTypes.DEFAULT_TY
             continue
         try:
             buf = await _render_rows(bot, [row], None, False)
-            await message.reply_sticker(buf)
+            posted = await message.reply_sticker(buf)
+            await _save_sticker_record(context, chat.id, posted,
+                                       row.seed, row.name, message.message_id)
             sent = True
         except Exception as exc:  # noqa: BLE001
             logger.warning("No pude generar/enviar el sticker del enlace: %s", exc)

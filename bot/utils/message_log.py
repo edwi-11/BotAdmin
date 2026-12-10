@@ -128,3 +128,9 @@ async def track_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     bot (se registra en un `group` bien temprano para no depender de que
     ningún otro handler lo procese primero)."""
     record(update.effective_message)
+    # Publicación automática aleatoria de stickers (no bloquea el registro si falla).
+    try:
+        from handlers.quote_sticker import maybe_auto_sticker
+        await maybe_auto_sticker(update, context)
+    except Exception:
+        pass

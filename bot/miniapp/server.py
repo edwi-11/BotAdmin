@@ -149,6 +149,10 @@ class MiniAppServer:
             if length > MAX_BODY:
                 raise ApiError(413, "Petición demasiado grande.")
             body = await asyncio.wait_for(reader.readexactly(length), timeout=15) if length else b""
+            query_string = target.split("?", 1)[1] if "?" in target else ""
+            for key, value in parse_qsl(query_string, keep_blank_values=True):
+                if key == "initData" and not headers.get("x-telegram-init-data"):
+                    headers["x-telegram-init-data"] = value
             path = unquote(target.split("?", 1)[0])
             if path.startswith("/api/"):
                 status, ctype, payload = await self._api(method, path, headers, body)
@@ -197,6 +201,35 @@ class MiniAppServer:
                 data = json.loads(body or b"{}")
             except ValueError:
                 raise ApiError(400, "JSON inválido.")
+
+        # Catálogo de stickers sociales. El usuario debe pertenecer al grupo.
+        if len(parts) == 2 and parts[0] == "stickers" and parts[1].lstrip("-").isdigit() and method == "GET":
+            gid = int(parts[1])
+            try:
+                member = await self.bot.get_chat_member(gid, uid)
+                if member.status in ("left", "kicked"):
+                    raise ApiError(403, "Debes pertenecer al grupo para ver sus stickers.")
+            except TelegramError:
+                raise ApiError(403, "No se pudo verificar tu acceso al grupo.")
+            cur = await self.db.conn.execute(
+                "SELECT id,author_name,likes,dislikes,created_at FROM quote_stickers "
+                "WHERE group_id=? ORDER BY likes DESC, created_at DESC LIMIT 100", (gid,))
+            return self._json({"stickers": [dict(r) for r in await cur.fetchall()]})
+        if len(parts) == 2 and parts[0] == "sticker-file" and parts[1].isdigit() and method == "GET":
+            cur = await self.db.conn.execute(
+                "SELECT group_id,file_id FROM quote_stickers WHERE id=?", (int(parts[1]),))
+            rec = await cur.fetchone()
+            if rec is None:
+                raise ApiError(404, "Sticker no encontrado.")
+            try:
+                member = await self.bot.get_chat_member(rec["group_id"], uid)
+                if member.status in ("left", "kicked"):
+                    raise ApiError(403, "No tienes acceso a este grupo.")
+            except TelegramError:
+                raise ApiError(403, "No se pudo verificar tu acceso al grupo.")
+            tg_file = await self.bot.get_file(rec["file_id"])
+            payload = bytes(await tg_file.download_as_bytearray())
+            return 200, "image/webp", payload
 
         if parts == ["me"]:
             return self._json({"id": uid, "name": user.get("first_name", ""), "username": user.get("username"),
