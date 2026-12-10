@@ -2929,8 +2929,11 @@ class Database:
     # Solicitudes de ingreso pendientes (/aceptar)
     # ------------------------------------------------------------------ #
     async def record_join_request(
-        self, chat_id: int, user_id: int, name: str, username: Optional[str]
+        self, chat_id: int, user_id: int, name: str, username: Optional[str],
+        requested_at: Optional[int] = None,
     ) -> None:
+        # `welcomed` vale por solicitud: se conserva solo si es la misma
+        # (misma fecha); una solicitud nueva vuelve a recibir bienvenida.
         await self.conn.execute(
             """
             INSERT INTO join_requests (chat_id, user_id, name, username, requested_at, status)
@@ -2938,10 +2941,12 @@ class Database:
             ON CONFLICT(chat_id, user_id) DO UPDATE SET
                 name = excluded.name,
                 username = excluded.username,
+                welcomed = CASE WHEN join_requests.requested_at = excluded.requested_at
+                                THEN join_requests.welcomed ELSE 0 END,
                 requested_at = excluded.requested_at,
                 status = 'pending'
             """,
-            (chat_id, user_id, name, username, int(time.time())),
+            (chat_id, user_id, name, username, requested_at or int(time.time())),
         )
         await self.conn.commit()
 

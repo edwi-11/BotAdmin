@@ -717,8 +717,8 @@ def build_application() -> Application:
     )
 
     # --- Solicitudes de ingreso (grupos con "Aprobar nuevos miembros") ---
-    application.add_handler(ChatJoinRequestHandler(on_chat_join_request))
-    application.add_handler(CommandHandler("aceptar", aceptar_command))
+    application.add_handler(ChatJoinRequestHandler(on_chat_join_request, block=False))
+    application.add_handler(CommandHandler("aceptar", aceptar_command, block=False))
 
     # --- Moderación básica (los únicos comandos "/" que quedan) ---
     application.add_handler(CommandHandler("ban", ban_command))
