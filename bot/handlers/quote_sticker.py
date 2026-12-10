@@ -104,18 +104,24 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------
 # Stickers sociales: votos, catálogo Mini App y publicaciones automáticas
 # ---------------------------------------------------------------------
-def _sticker_keyboard(sticker_id: int, likes: int, dislikes: int, group_id: int):
+def _sticker_keyboard(sticker_id: int, likes: int, dislikes: int, group_id: int,
+                      bot_username: Optional[str] = None):
     rows = [[
         InlineKeyboardButton(f"👍 {likes}", callback_data=f"qsv:{sticker_id}:1"),
         InlineKeyboardButton(f"👎 {dislikes}", callback_data=f"qsv:{sticker_id}:-1"),
     ]]
+
+    # En grupos se usa un enlace profundo de Telegram (startapp), nunca la
+    # URL HTTPS del sitio web: esta última abre el navegador fuera de Telegram.
+    # Requiere que la Mini App esté configurada como Main Mini App en BotFather.
+    username = (bot_username or "").strip().lstrip("@")
     if settings.miniapp_direct_link:
-        base = settings.miniapp_direct_link
+        base = settings.miniapp_direct_link.strip().rstrip("/")
         sep = "&" if "?" in base else "?"
         url = f"{base}{sep}startapp=stickers_{group_id}"
         rows.append([InlineKeyboardButton("✨ Mini App", url=url)])
-    elif settings.miniapp_url.startswith("https://"):
-        url = f"{settings.miniapp_url.rstrip('/')}/stickers.html?gid={group_id}"
+    elif username:
+        url = f"https://t.me/{username}?startapp=stickers_{group_id}"
         rows.append([InlineKeyboardButton("✨ Mini App", url=url)])
     return InlineKeyboardMarkup(rows)
 
@@ -136,7 +142,7 @@ async def _save_sticker_record(context, group_id: int, sent_message, author_id, 
     )
     await db.conn.commit()
     sid = cur.lastrowid
-    await sent_message.edit_reply_markup(reply_markup=_sticker_keyboard(sid, 0, 0, group_id))
+    await sent_message.edit_reply_markup(reply_markup=_sticker_keyboard(sid, 0, 0, group_id, context.bot.username))
     return sid
 
 
@@ -189,7 +195,7 @@ async def sticker_vote_callback(update: Update, context: ContextTypes.DEFAULT_TY
     cur = await db.conn.execute("SELECT likes,dislikes FROM quote_stickers WHERE id=?", (sticker_id,))
     counts = await cur.fetchone()
     await query.edit_message_reply_markup(reply_markup=_sticker_keyboard(
-        sticker_id, counts["likes"], counts["dislikes"], sticker["group_id"]))
+        sticker_id, counts["likes"], counts["dislikes"], sticker["group_id"], update.effective_bot.username))
     await query.answer("¡Voto registrado!")
 
 
@@ -745,7 +751,6 @@ def _draw_rich_text(
     custom_images: dict[str, Optional[Image.Image]],
     unicode_images: dict[str, Optional[Image.Image]],
     canvas: Image.Image,
-    link_spans: Optional[list[tuple[int, int, str]]] = None,
 ) -> int:
     x, y = xy
     start_x = x
@@ -776,22 +781,9 @@ def _draw_rich_text(
                 break
 
         if not run_is_emoji:
-            spans = link_spans or []
-            # Separar el texto normal en tramos para colorear comandos, @usuarios
-            # y menciones con el celeste que Telegram utiliza para entidades.
-            boundaries = {0, len(run_text)}
-            for st, en, _kind in spans:
-                if en > abs_idx and st < abs_idx + len(run_text):
-                    boundaries.add(max(0, st - abs_idx))
-                    boundaries.add(min(len(run_text), en - abs_idx))
-            points = sorted(boundaries)
-            for a, b in zip(points, points[1:]):
-                seg = run_text[a:b]
-                active = any(st <= abs_idx + a and en >= abs_idx + b for st, en, _ in spans)
-                seg_fill = (105, 190, 255) if active else fill
-                for font_seg, f in _font_segments(seg, font):
-                    draw.text((x, y), font_seg, font=f, fill=seg_fill)
-                    x += f.getlength(font_seg)
+            for seg, f in _font_segments(run_text, font):
+                draw.text((x, y), seg, font=f, fill=fill)
+                x += f.getlength(seg)
             pos += len(run_text)
             continue
 
@@ -846,7 +838,6 @@ class _ReplyPreview:
     text: str
     seed: int
     media: Optional[Image.Image] = None
-    entity_spans: list[tuple[int, int, str]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -856,7 +847,6 @@ class _Row:
     seed: int
     emoji_spans: list[tuple[int, int, str]] = field(default_factory=list)
     emoji_images: dict[str, Optional[Image.Image]] = field(default_factory=dict)
-    entity_spans: list[tuple[int, int, str]] = field(default_factory=list)
     avatar: Optional[Image.Image] = None
     media: Optional[MediaThumb] = None
     attachment: Optional[_Attachment] = None
@@ -942,34 +932,6 @@ def _has_media(message: Message) -> bool:
     return bool(
         message.photo or message.sticker or message.video or message.animation or message.video_note
     )
-
-
-def _utf16_slice(text: str, offset: int, length: int) -> str:
-    """Extrae un fragmento usando los offsets UTF-16 de Telegram."""
-    data = text.encode("utf-16-le")
-    return data[offset * 2:(offset + length) * 2].decode("utf-16-le", errors="ignore")
-
-
-def _link_entity_spans(raw: str, entities) -> list[tuple[int, int, str]]:
-    """Rangos que Telegram representa como enlaces, menciones o comandos."""
-    supported = {"mention", "text_mention", "bot_command", "url", "text_link",
-                 "hashtag", "cashtag", "email", "phone_number"}
-    spans = []
-    for entity in entities or []:
-        if getattr(entity, "type", None) not in supported:
-            continue
-        try:
-            fragment = _utf16_slice(raw, int(entity.offset), int(entity.length))
-            if fragment:
-                spans.append((int(entity.offset), int(entity.offset + entity.length), fragment))
-        except (TypeError, ValueError, UnicodeError):
-            continue
-    # Convertir offsets UTF-16 a índices Python antes de realinear al texto limpio.
-    converted = []
-    for start, end, fragment in spans:
-        prefix = _utf16_slice(raw, 0, start)
-        converted.append((len(prefix), len(prefix) + len(fragment), fragment))
-    return converted
 
 
 def _realign_spans(raw: str, clean: str, spans: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
@@ -1065,9 +1027,6 @@ async def _row_from_message(
     spans = _custom_emoji_spans(raw_text, entities) if raw_text else []
     if spans:
         spans = _realign_spans(raw_text, text, spans)
-    entity_spans = _link_entity_spans(raw_text, entities) if raw_text else []
-    if entity_spans:
-        entity_spans = _realign_spans(raw_text, text, entity_spans)
 
     emoji_images: dict[str, Optional[Image.Image]] = {}
     if spans:
@@ -1082,7 +1041,6 @@ async def _row_from_message(
         seed=seed,
         emoji_spans=spans,
         emoji_images=emoji_images,
-        entity_spans=entity_spans,
         forwarded_from=forwarded,
         attachment=None if raw_text.strip() and not _has_media(message) else _build_attachment(message),
         role_label=role_label,
@@ -1121,7 +1079,7 @@ async def _preview_for(bot, parent: Optional[Message]) -> Optional[_ReplyPreview
     media = prow.media.image.copy() if prow.media is not None else None
     if not text and media is None:
         return None
-    return _ReplyPreview(name=prow.name, text=text, seed=prow.seed, media=media, entity_spans=prow.entity_spans)
+    return _ReplyPreview(name=prow.name, text=text, seed=prow.seed, media=media)
 
 
 async def _render_rows(bot, rows: list[_Row], bg, as_image: bool) -> io.BytesIO:
@@ -1150,7 +1108,7 @@ async def _render_rows(bot, rows: list[_Row], bg, as_image: bool) -> io.BytesIO:
 # color, mini avatar, nombre y texto) sobre el texto de la respuesta.
 # El sticker se recorta al contenido y se escala a 512 px.
 # --------------------------------------------------------------------- #
-_CANVAS_W = 560  # un poco más de ancho para mensajes largos, sin deformar la tarjeta
+_CANVAS_W = 512
 _OUT = 12
 _AVATAR = 64
 _AV_GAP = 10
@@ -1256,10 +1214,10 @@ def _measure(row: _Row, draw, fonts: dict, show_name: bool, max_lines: int) -> d
     if rp is not None:
         thumb = 42 if rp.media is not None else 0
         avail = inner_max - 18 - thumb - (10 if thumb else 0) - 14
-        rp_lines = _wrap_preserving_emoji_spans(draw, rp.text or " ", fonts["rp_text"], avail, 2)
+        rp_lines = _wrap_and_truncate(draw, rp.text or " ", fonts["rp_text"], avail, 2)
         m["rp"] = (_wrap_and_truncate(draw, rp.name, fonts["rp_name"], avail, 1)[0], rp_lines)
         rp_width = max([_tlen(draw, m["rp"][0], font=fonts["rp_name"])] +
-                       [_tlen(draw, line, font=fonts["rp_text"]) for line, _idx in rp_lines])
+                       [_tlen(draw, line, font=fonts["rp_text"]) for line in rp_lines])
         pw = 18 + thumb + (10 if thumb else 0) + int(rp_width) + 14
         m["w"] = max(m["w"], min(pw, inner_max))
         m["rp_h"] = max(52 if thumb else 48, 12 + 25 + len(rp_lines) * 22)
@@ -1394,14 +1352,14 @@ def _render_quote_card(
             else:
                 rx = tx + 18
             _draw_rich_text(draw, (rx, ty + 7), m["rp"][0], 0, fonts["rp_name"], emoji_font, rp_acc, [], {}, unicode_images, img)
-            for line_index, (line, line_start) in enumerate(m["rp"][1]):
-                _draw_rich_text(draw, (rx, ty + 31 + line_index * 22), line, line_start, fonts["rp_text"], emoji_font, muted, [], {}, unicode_images, img, rp.entity_spans)
+            for line_index, line in enumerate(m["rp"][1]):
+                _draw_rich_text(draw, (rx, ty + 31 + line_index * 22), line, 0, fonts["rp_text"], emoji_font, muted, [], {}, unicode_images, img)
             ty += m["rp_h"] + 10
 
         for line, idx in m["lines"]:
             _draw_rich_text(
                 draw, (tx, ty), line, idx, fonts["text"], emoji_font,
-                text_c, row.emoji_spans, row.emoji_images, unicode_images, img, row.entity_spans,
+                text_c, row.emoji_spans, row.emoji_images, unicode_images, img,
             )
             ty += line_h
 
