@@ -68,18 +68,14 @@ async def on_chat_join_request(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     name = user.first_name or user.username or "Usuario"
-    recorded = False
     try:
         await db.record_join_request(
             request.chat.id, user.id, name, user.username, int(request.date.timestamp())
         )
-        recorded = True
     except Exception:  # noqa: BLE001 - la bienvenida no depende del registro
         logger.exception("No pude guardar la solicitud de %s en %s", user.id, request.chat.id)
 
     try:
-        if recorded and await db.was_join_request_welcomed(request.chat.id, user.id):
-            return  # esta misma solicitud ya recibió la bienvenida
         settings = await db.get_group_settings(request.chat.id)
         text = render_template(
             settings.welcome_text, user_id=user.id, first_name=user.first_name,
