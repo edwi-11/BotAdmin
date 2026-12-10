@@ -3,16 +3,20 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="/theme.js"></script>
 <title>CEO · Stickers</title>
 <style>
-:root{color-scheme:dark;--bg:#11111b;--card:#211d30;--muted:#aaa4bc;--accent:#a77bff}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#fff;font:16px system-ui,sans-serif;padding:18px}
+:root{color-scheme:light;--bg:#F3F6FD;--card:#ffffff;--ink:#111B35;--muted:#6B7794;--accent:#7624DB;--line:#E4E9F5;--thumb:#EEF2FC}
+html[data-theme="dark"]{color-scheme:dark;--bg:#11111b;--card:#211d30;--ink:#ffffff;--muted:#aaa4bc;--accent:#a77bff;--line:#383149;--thumb:#171522}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;padding:18px}
 h1{font-size:23px;margin:6px 0 4px}.sub{color:var(--muted);margin:0 0 20px;font-size:13px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.card{background:var(--card);border:1px solid #383149;border-radius:18px;padding:10px;min-width:0}
-.card img{width:100%;aspect-ratio:1;object-fit:contain;background:#171522;border-radius:12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:10px;min-width:0}
+.card img{width:100%;aspect-ratio:1;object-fit:contain;background:var(--thumb);border-radius:12px}
 .name{font-weight:650;margin:9px 2px 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .meta{color:var(--muted);font-size:13px;margin:0 2px}.votes{display:flex;gap:12px;margin:9px 2px 2px;font-size:14px}
 #status{color:var(--muted);padding:20px 2px}.empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:30px}
+#themeBtn{position:fixed;right:14px;top:calc(14px + env(safe-area-inset-top,0px));width:40px;height:40px;border-radius:13px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:19px;cursor:pointer;z-index:40;display:grid;place-items:center;box-shadow:0 4px 12px rgba(0,0,0,.15)}
+h1{padding-right:50px}
 </style></head>
 <body>
 <h1>✨ Stickers de CEO</h1><p class="sub">Los más votados de este grupo</p>

@@ -1,0 +1,32 @@
+/* theme.css — modo noche para el módulo de moderación (index.html).
+   El modo claro es el diseño original; esto solo redefine variables y fondos fijos. */
+html[data-theme="dark"]{color-scheme:dark;--ink:#E8ECFA;--bg:#0E1220;--card:#181E33;--mut:#9AA5C4;--line:#2A3250;--sh:0 6px 20px rgba(0,0,0,.35)}
+html[data-theme="dark"] .stat{background:linear-gradient(160deg,#1c2542,#231b3f)}
+html[data-theme="dark"] .sw i{background:#3a4468}
+html[data-theme="dark"] select,html[data-theme="dark"] input[type=text],html[data-theme="dark"] input[type=number],
+html[data-theme="dark"] input[type=password],html[data-theme="dark"] textarea{background:#11172a;color:var(--ink)}
+html[data-theme="dark"] .btn.ghost,html[data-theme="dark"] .stepper button,html[data-theme="dark"] .chip,
+html[data-theme="dark"] .tag,html[data-theme="dark"] .nav button.act{background:#232c4a;color:#8fb4ff}
+html[data-theme="dark"] .lnk,html[data-theme="dark"] .rk .n,html[data-theme="dark"] .nav button.act{color:#8fb4ff}
+html[data-theme="dark"] .chip button{background:#11172a}
+html[data-theme="dark"] .pill{background:#12301f;color:#4ade80}
+html[data-theme="dark"] .pill.off{background:#232a42;color:var(--mut)}
+html[data-theme="dark"] .note{background:#33290f;color:#f5c26b}
+html[data-theme="dark"] .nav{background:rgba(24,30,51,.96);box-shadow:0 -6px 24px rgba(0,0,0,.4)}
+html[data-theme="dark"] .tb{background:var(--card);color:var(--mut)}
+html[data-theme="dark"] .tb.act{background:var(--grad);color:#fff}
+html[data-theme="dark"] .modal div{background:var(--card)}
+html[data-theme="dark"] .modal{background:rgba(0,0,0,.65)}
+html[data-theme="dark"] .spin{border-color:#2A3250;border-top-color:#8fb4ff}
+html[data-theme="dark"] .tile.soon .ic{background:#3a4468}
+html[data-theme="dark"] .dot{background:#3a4468}html[data-theme="dark"] .dot.on{background:var(--ok)}
+html[data-theme="dark"] #toast{background:#E8ECFA;color:#0E1220}html[data-theme="dark"] #toast.err{background:var(--bad);color:#fff}
+html[data-theme="dark"] .hero img{background:#fff}
+html[data-theme="dark"] [style*="background:#f6f8fe"]{background:#11172a!important}
+
+/* Botón flotante claro/noche (lo inyecta theme.js en ambos módulos) */
+#themeBtn{position:fixed;right:14px;top:calc(14px + env(safe-area-inset-top,0px));width:40px;height:40px;border-radius:13px;
+border:0;background:rgba(255,255,255,.22);color:#fff;font-size:19px;line-height:1;cursor:pointer;z-index:40;display:grid;place-items:center;
+backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);box-shadow:0 4px 12px rgba(0,0,0,.18);-webkit-tap-highlight-color:transparent}
+#themeBtn:active{transform:scale(.92)}
+html[data-theme="dark"] #themeBtn{background:rgba(255,255,255,.14)}

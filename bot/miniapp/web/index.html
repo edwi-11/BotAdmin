@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>CEO · Panel</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="/theme.js"></script>
 <style>
 :root{--ae:#087EEA;--az:#2458D8;--mo:#7624DB;--ink:#111B35;--bg:#F3F6FD;--card:#fff;--mut:#6B7794;--line:#E4E9F5;--ok:#17b26a;--bad:#e5484d;
 --grad:linear-gradient(135deg,#087EEA 0%,#2458D8 45%,#7624DB 100%);--sh:0 6px 20px rgba(36,88,216,.10);--r:20px}
@@ -78,13 +79,14 @@ input[type=password]:focus{border-color:var(--ae)}
 .lnk{color:var(--az);font-weight:700;cursor:pointer}
 .rk{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}.rk:last-child{border:0}.rk .n{font-weight:800;color:var(--az);min-width:34px;text-align:right}
 </style>
+<link rel="stylesheet" href="/theme.css">
 </head>
 <body>
 <div id="app"><div class="center" style="padding-top:140px"><div class="spin"></div>Cargando…</div></div>
 <div id="toast"></div>
 <script>
 const tg = window.Telegram && Telegram.WebApp;
-if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor('#2458D8'); tg.setBackgroundColor('#F3F6FD'); } catch (e) {} }
+if (tg) { tg.ready(); tg.expand(); if (window.CEOTheme) CEOTheme.sync(); }
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -501,7 +503,7 @@ if (tg) tg.BackButton.onClick(() => S.view === 'gl' ? glLeave() : go('panel'));
   const startParam = tg?.initDataUnsafe?.start_param || '';
   if (startParam.startsWith('stickers_')) {
     const gid = startParam.slice('stickers_'.length);
-    if (/^-?\\d+$/.test(gid)) { location.replace('/stickers.html?gid=' + encodeURIComponent(gid)); return; }
+    if (/^-?\d+$/.test(gid)) { location.replace('/stickers.html?gid=' + encodeURIComponent(gid)); return; }
   }
   try {
     S.me = await api('/me');
