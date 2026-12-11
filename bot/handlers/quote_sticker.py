@@ -165,6 +165,21 @@ async def _save_sticker_record(context, group_id: int, sent_message, author_id, 
     return sid
 
 
+async def _refresh_vote_buttons(query, context, sticker_id: int, group_id: int) -> None:
+    """Redibuja 👍/👎 con los conteos reales de la base (ignora 'message is not modified')."""
+    db = context.application.bot_data["db"]
+    cur = await db.conn.execute("SELECT likes,dislikes FROM quote_stickers WHERE id=?", (sticker_id,))
+    counts = await cur.fetchone()
+    if counts is None:
+        return
+    try:
+        await query.edit_message_reply_markup(reply_markup=_sticker_keyboard(
+            sticker_id, counts["likes"], counts["dislikes"], group_id, context.bot.username))
+    except TelegramError as exc:
+        if "not modified" not in str(exc).lower():
+            logger.warning("No pude actualizar los botones del sticker %s: %s", sticker_id, exc)
+
+
 async def sticker_vote_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     try:
@@ -179,43 +194,57 @@ async def sticker_vote_callback(update: Update, context: ContextTypes.DEFAULT_TY
     if db is None:
         await query.answer("No disponible.", show_alert=True)
         return
-    cur = await db.conn.execute("SELECT * FROM quote_stickers WHERE id=?", (sticker_id,))
-    sticker = await cur.fetchone()
-    if sticker is None:
-        await query.answer("Esta publicación ya no existe.", show_alert=True)
-        return
-    cur = await db.conn.execute(
-        "SELECT vote FROM quote_sticker_votes WHERE sticker_id=? AND user_id=?",
-        (sticker_id, query.from_user.id),
-    )
-    previous = await cur.fetchone()
-    if previous and previous["vote"] == vote:
-        await query.answer("Ya habías votado así.")
-        return
-    if previous:
-        await db.conn.execute(
-            "UPDATE quote_sticker_votes SET vote=?,created_at=? WHERE sticker_id=? AND user_id=?",
-            (vote, int(time.time()), sticker_id, query.from_user.id),
+
+    answered = False
+    try:
+        cur = await db.conn.execute("SELECT * FROM quote_stickers WHERE id=?", (sticker_id,))
+        sticker = await cur.fetchone()
+        if sticker is None:
+            await query.answer("Esta publicación ya no existe.", show_alert=True)
+            answered = True
+            return
+        cur = await db.conn.execute(
+            "SELECT vote FROM quote_sticker_votes WHERE sticker_id=? AND user_id=?",
+            (sticker_id, query.from_user.id),
         )
+        previous = await cur.fetchone()
+        if previous and previous["vote"] == vote:
+            # Ya votó igual: se responde YA y se refrescan los botones por si quedaron viejos.
+            await query.answer("Ya habías votado así.")
+            answered = True
+            await _refresh_vote_buttons(query, context, sticker_id, sticker["group_id"])
+            return
+        if previous:
+            await db.conn.execute(
+                "UPDATE quote_sticker_votes SET vote=?,created_at=? WHERE sticker_id=? AND user_id=?",
+                (vote, int(time.time()), sticker_id, query.from_user.id),
+            )
+            await db.conn.execute(
+                "UPDATE quote_stickers SET likes=likes-?, dislikes=dislikes-? WHERE id=?",
+                (1 if previous["vote"] == 1 else 0, 1 if previous["vote"] == -1 else 0, sticker_id),
+            )
+        else:
+            await db.conn.execute(
+                "INSERT INTO quote_sticker_votes(sticker_id,user_id,vote,created_at) VALUES(?,?,?,?)",
+                (sticker_id, query.from_user.id, vote, int(time.time())),
+            )
         await db.conn.execute(
-            "UPDATE quote_stickers SET likes=likes-?, dislikes=dislikes-? WHERE id=?",
-            (1 if previous["vote"] == 1 else 0, 1 if previous["vote"] == -1 else 0, sticker_id),
+            "UPDATE quote_stickers SET likes=likes+?, dislikes=dislikes+? WHERE id=?",
+            (1 if vote == 1 else 0, 1 if vote == -1 else 0, sticker_id),
         )
-    else:
-        await db.conn.execute(
-            "INSERT INTO quote_sticker_votes(sticker_id,user_id,vote,created_at) VALUES(?,?,?,?)",
-            (sticker_id, query.from_user.id, vote, int(time.time())),
-        )
-    await db.conn.execute(
-        "UPDATE quote_stickers SET likes=likes+?, dislikes=dislikes+? WHERE id=?",
-        (1 if vote == 1 else 0, 1 if vote == -1 else 0, sticker_id),
-    )
-    await db.conn.commit()
-    cur = await db.conn.execute("SELECT likes,dislikes FROM quote_stickers WHERE id=?", (sticker_id,))
-    counts = await cur.fetchone()
-    await query.edit_message_reply_markup(reply_markup=_sticker_keyboard(
-        sticker_id, counts["likes"], counts["dislikes"], sticker["group_id"], update.effective_bot.username))
-    await query.answer("¡Voto registrado!")
+        await db.conn.commit()
+        # Se responde primero (quita el "cargando") y luego se actualizan los botones.
+        await query.answer("¡Voto registrado!")
+        answered = True
+        await _refresh_vote_buttons(query, context, sticker_id, sticker["group_id"])
+    except Exception:  # noqa: BLE001
+        logger.exception("Error registrando el voto del sticker %s", sticker_id)
+    finally:
+        if not answered:
+            try:
+                await query.answer("No pude registrar tu voto, intenta de nuevo.", show_alert=True)
+            except TelegramError:
+                pass
 
 
 async def _limpiar_where(context, chat_id: int, mode: str) -> tuple[str, tuple]:
