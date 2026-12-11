@@ -222,7 +222,8 @@ async def send_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     """
     Envía un mensaje como si lo hubiera escrito el bot. Dos formas de uso:
       - /send <texto>                   -> el bot envía ese texto (con su formato).
-        (aunque se escriba respondiendo a otro mensaje: se envía SOLO el texto)
+        Si además se responde a un mensaje, el bot envía el texto RESPONDIENDO
+        a ese mensaje (no reenvía el mensaje respondido).
       - responder a un mensaje/foto/    -> SIN texto: el bot reenvía ese
         video/documento con /send          contenido tal cual (sin "Reenviado de").
     """
@@ -244,7 +245,7 @@ async def send_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     try:
         if text_after:
-            # Con texto: se envía el texto, nunca el mensaje respondido.
+            # Con texto: el bot envía el texto (respondiendo al mensaje respondido, si hay).
             raw = message.text or ""
             shift = len(raw) - len(text_after)
             entities = [
@@ -254,7 +255,11 @@ async def send_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 for e in (message.entities or [])
                 if e.type != MessageEntity.BOT_COMMAND and e.offset >= shift
             ]
-            await context.bot.send_message(chat.id, text_after, entities=entities or None)
+            await context.bot.send_message(
+                chat.id, text_after, entities=entities or None,
+                reply_to_message_id=reply.message_id if reply else None,
+                allow_sending_without_reply=True,
+            )
         elif reply:
             # Sin texto: se reenvía el mensaje respondido tal cual.
             await context.bot.copy_message(
