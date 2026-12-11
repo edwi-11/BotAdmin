@@ -19,6 +19,7 @@ from utils.activity_stats import get_activity_title
 from utils.formatting import error, escape_md, mention
 from utils.parsing import resolve_target
 from utils.permissions import check_bot_rights, check_executor_is_admin, get_member, is_owner
+from utils.rich_message import h, reply_table, user_link
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +74,10 @@ async def del_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         f"🛡 Por: {mention(executor.id, executor.first_name)}\n"
         f"📝 Motivo: {escape_md(reason)}"
     )
-    notice = await context.bot.send_message(chat.id, notice_text, parse_mode=ParseMode.MARKDOWN_V2)
+    notice_id = await reply_table(update, context, "🗑 Mensaje eliminado", [
+        ("🛡 Por", user_link(executor.id, executor.first_name)),
+        ("📝 Motivo", h(reason)),
+    ], notice_text, reply=False)
     await send_action_sticker(context.bot, chat.id, settings.sticker_del)
 
     from handlers.ceo_brain import record_pattern  # import perezoso, evita ciclo
@@ -81,11 +85,12 @@ async def del_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     async def _delete_notice_job(job_context: ContextTypes.DEFAULT_TYPE) -> None:
         try:
-            await job_context.bot.delete_message(chat.id, notice.message_id)
+            await job_context.bot.delete_message(chat.id, notice_id)
         except TelegramError:
             pass
 
-    context.job_queue.run_once(_delete_notice_job, when=settings.del_notice_seconds)
+    if notice_id is not None:
+        context.job_queue.run_once(_delete_notice_job, when=settings.del_notice_seconds)
 
 
 async def id_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

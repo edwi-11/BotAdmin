@@ -14,7 +14,7 @@ from __future__ import annotations
 import html
 import logging
 import os
-from typing import Iterable
+from typing import Iterable, Optional
 
 from telegram import Update
 from telegram.constants import ParseMode
@@ -51,24 +51,33 @@ async def reply_table(
     title: str,
     rows: list[tuple[str, str]],
     fallback_markdown: str,
-) -> None:
-    """Responde al mensaje del comando con una tabla; si no se puede, con el texto clásico."""
+    *,
+    reply: bool = True,
+) -> Optional[int]:
+    """Responde con una tabla; si no se puede, con el texto clásico.
+
+    Devuelve el message_id del mensaje enviado (o None si no se pudo saber), para
+    poder borrarlo después. Con reply=False no cita el mensaje del comando (útil
+    cuando ese mensaje se va a borrar, como en /del).
+    """
     global _unsupported
     message = update.effective_message
+    chat_id = update.effective_chat.id if update.effective_chat else message.chat_id
     if _ENABLED and not _unsupported and message is not None:
         try:
-            await context.bot.do_api_request(
-                "sendRichMessage",
-                api_kwargs={
-                    "chat_id": message.chat_id,
-                    "rich_message": {"html": table_html(title, rows)},
-                    "reply_parameters": {
-                        "message_id": message.message_id,
-                        "allow_sending_without_reply": True,
-                    },
-                },
-            )
-            return
+            kwargs: dict = {
+                "chat_id": chat_id,
+                "rich_message": {"html": table_html(title, rows)},
+            }
+            if reply:
+                kwargs["reply_parameters"] = {
+                    "message_id": message.message_id,
+                    "allow_sending_without_reply": True,
+                }
+            result = await context.bot.do_api_request("sendRichMessage", api_kwargs=kwargs)
+            if isinstance(result, dict):
+                return result.get("message_id")
+            return getattr(result, "message_id", None)
         except TelegramError as exc:
             text = str(exc).lower()
             if isinstance(exc, InvalidToken) or "not found" in text or "method" in text:
@@ -76,4 +85,8 @@ async def reply_table(
                 logger.warning("Este servidor no soporta sendRichMessage; uso texto normal (%s)", exc)
             else:
                 logger.warning("No pude enviar la tabla, uso texto normal: %s", exc)
-    await message.reply_text(fallback_markdown, parse_mode=ParseMode.MARKDOWN_V2)
+    if reply:
+        sent = await message.reply_text(fallback_markdown, parse_mode=ParseMode.MARKDOWN_V2)
+    else:
+        sent = await context.bot.send_message(chat_id, fallback_markdown, parse_mode=ParseMode.MARKDOWN_V2)
+    return sent.message_id

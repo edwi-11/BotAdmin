@@ -32,6 +32,7 @@ from database import AfkRecord, Database
 from utils.action_stickers import send_action_sticker
 from utils.formatting import escape_md, humanize_seconds, mention
 from utils.permissions import is_owner
+from utils.rich_message import h, reply_table, user_link
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,10 @@ async def _activate_afk(update: Update, context: ContextTypes.DEFAULT_TYPE, reas
         f"💤 *{mention(user.id, user.first_name)} ahora está ausente \\(AFK\\)*\n"
         f"📝 Motivo: {reason_display}"
     )
-    await update.effective_message.reply_text(text, parse_mode=ParseMode.MARKDOWN_V2)
+    await reply_table(update, context, "💤 Usuario ausente (AFK)", [
+        ("👤 Usuario", user_link(user.id, user.first_name)),
+        ("📝 Motivo", h(reason or "No especificado")),
+    ], text)
     await send_action_sticker(context.bot, chat.id, settings.sticker_brb)
 
 
@@ -161,10 +165,10 @@ async def unbrb_text_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return True
 
     await db.remove_afk(target.id)
-    await message.reply_text(
-        f"✅ El owner te ha removido el brb, {mention(target.id, target.first_name)}\\.",
-        parse_mode=ParseMode.MARKDOWN_V2,
-    )
+    await reply_table(update, context, "✅ BRB removido", [
+        ("👤 Usuario", user_link(target.id, target.first_name)),
+        ("🛡 Removido por", user_link(user.id, user.first_name)),
+    ], f"✅ El owner te ha removido el brb, {mention(target.id, target.first_name)}\\.")
     return True
 
 
@@ -185,14 +189,21 @@ def _extract_text_mention_ids(message) -> list[int]:
     return ids
 
 
-async def _build_afk_notice(record: AfkRecord) -> str:
+async def _build_afk_notice(record: AfkRecord) -> tuple[list[tuple[str, str]], str]:
+    """Devuelve (filas de la tabla, texto de respaldo en MarkdownV2)."""
     elapsed = int(time.time()) - record.since
     reason_display = escape_md(record.reason) if record.reason else "No especificado"
-    return (
+    fallback = (
         f"💤 {mention(record.user_id, record.first_name)} está ausente \\(AFK\\)\n"
         f"📝 Motivo: {reason_display}\n"
         f"⏱ Tiempo ausente: {escape_md(humanize_seconds(elapsed))}"
     )
+    rows = [
+        ("👤 Usuario", user_link(record.user_id, record.first_name)),
+        ("📝 Motivo", h(record.reason or "No especificado")),
+        ("⏱ Tiempo ausente", h(humanize_seconds(elapsed))),
+    ]
+    return rows, fallback
 
 
 async def track_and_check_afk(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -229,7 +240,11 @@ async def track_and_check_afk(update: Update, context: ContextTypes.DEFAULT_TYPE
             f"⏱ Estuviste ausente: {escape_md(humanize_seconds(elapsed))}\n"
             f"📝 Motivo: {reason_display}"
         )
-        await message.reply_text(text, parse_mode=ParseMode.MARKDOWN_V2)
+        await reply_table(update, context, "👋 ¡Bienvenido de nuevo!", [
+            ("👤 Usuario", user_link(user.id, user.first_name)),
+            ("⏱ Estuviste ausente", h(humanize_seconds(elapsed))),
+            ("📝 Motivo", h(record.reason or "No especificado")),
+        ], text)
         if chat is not None:
             await send_action_sticker(context.bot, chat.id, settings.sticker_brb_back)
         return
@@ -237,7 +252,7 @@ async def track_and_check_afk(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not cache:
         return  # Nadie está AFK, no hay nada más que comprobar.
 
-    notices: list[str] = []
+    notices: list[tuple[list[tuple[str, str]], str]] = []
     checked: set[int] = set()
 
     # 3a) Respuesta a un mensaje de un usuario AFK
@@ -274,5 +289,5 @@ async def track_and_check_afk(update: Update, context: ContextTypes.DEFAULT_TYPE
                 notices.append(await _build_afk_notice(target_record))
                 checked.add(target_id)
 
-    if notices:
-        await message.reply_text("\n\n".join(notices), parse_mode=ParseMode.MARKDOWN_V2)
+    for rows, fallback in notices:
+        await reply_table(update, context, "💤 Usuario ausente (AFK)", rows, fallback)
