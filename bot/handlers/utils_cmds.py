@@ -221,11 +221,10 @@ async def npin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 async def send_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     Envía un mensaje como si lo hubiera escrito el bot. Dos formas de uso:
-      - /send <texto>                   -> el bot envía ese texto.
-      - responder a un mensaje/foto/    -> el bot reenvía ese contenido tal
-        video/documento con /send          cual (sin la etiqueta "Reenviado de").
-    Si se responde a un mensaje Y además se escribe texto tras /send, ese
-    texto se usa como pie de foto/caption (solo aplica a contenido multimedia).
+      - /send <texto>                   -> el bot envía ese texto (con su formato).
+        (aunque se escriba respondiendo a otro mensaje: se envía SOLO el texto)
+      - responder a un mensaje/foto/    -> SIN texto: el bot reenvía ese
+        video/documento con /send          contenido tal cual (sin "Reenviado de").
     """
     message = update.effective_message
     chat = update.effective_chat
@@ -244,20 +243,30 @@ async def send_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     reply = message.reply_to_message
 
     try:
-        if reply:
+        if text_after:
+            # Con texto: se envía el texto, nunca el mensaje respondido.
+            raw = message.text or ""
+            shift = len(raw) - len(text_after)
+            entities = [
+                MessageEntity(type=e.type, offset=e.offset - shift, length=e.length,
+                              url=e.url, user=e.user, language=e.language,
+                              custom_emoji_id=e.custom_emoji_id)
+                for e in (message.entities or [])
+                if e.type != MessageEntity.BOT_COMMAND and e.offset >= shift
+            ]
+            await context.bot.send_message(chat.id, text_after, entities=entities or None)
+        elif reply:
+            # Sin texto: se reenvía el mensaje respondido tal cual.
             await context.bot.copy_message(
                 chat_id=chat.id,
                 from_chat_id=chat.id,
                 message_id=reply.message_id,
-                caption=text_after or None,
             )
         else:
-            if not text_after:
-                await message.reply_text(
-                    error("Escribe un mensaje después de /send, o responde a un mensaje/foto con /send.")
-                )
-                return
-            await context.bot.send_message(chat.id, text_after)
+            await message.reply_text(
+                error("Escribe un mensaje después de /send, o responde a un mensaje/foto con /send.")
+            )
+            return
     except TelegramError as exc:
         await message.reply_text(error(f"No pude enviar el mensaje: {escape_md(str(exc))}"))
         return
