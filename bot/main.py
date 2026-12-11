@@ -157,6 +157,7 @@ from handlers.economy import (
 )
 from handlers.antiraid import antiraid_command, on_member_removed, recuperar_command
 from handlers.mod_audit import on_member_audit
+from handlers.rose_fban import FBAN_PATTERN, on_foreign_fban
 from handlers.confessions import (
     cancelar_confesion_command, confesion_command, confesion_text_trigger,
     confession_reaction_callback, handle_confession_start_deeplink, parar_command,
@@ -662,6 +663,12 @@ def build_application() -> Application:
     # acciones nativas de admins). Grupo propio (-9): corre en paralelo con antiraid
     # sin quitarle el update.
     application.add_handler(ChatMemberHandler(on_member_audit, ChatMemberHandler.CHAT_MEMBER), group=-9)
+    # /fban hechos por admins con otro bot (MissRose...): se cuentan en las estadísticas.
+    application.add_handler(
+        MessageHandler(filters.ChatType.GROUPS & filters.UpdateType.MESSAGE & filters.Regex(FBAN_PATTERN),
+                       on_foreign_fban, block=False),
+        group=-8,
+    )
     application.add_handler(CommandHandler("activar", activar_command))
     application.add_handler(CommandHandler("desactivar", desactivar_command))
 

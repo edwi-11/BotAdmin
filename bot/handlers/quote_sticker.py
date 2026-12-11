@@ -1657,6 +1657,14 @@ async def q_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             parent = st.msg.reply_to_message if st and st.msg else None
         main_row.reply_preview = await _preview_for(bot, parent)
 
+    # Foto + texto: la foto va como miniatura dentro de un panel (barra de color,
+    # nombre y "Foto") y el texto debajo, igual que el panel de una respuesta.
+    if (target.photo and (target.caption or "").strip() and main_row.media is not None
+            and main_row.media.kind == "photo" and main_row.reply_preview is None):
+        main_row.reply_preview = _ReplyPreview(
+            name=main_row.name, text="Foto", seed=main_row.seed, media=main_row.media.image.copy())
+        main_row.media = None
+
     rows.append(main_row)
 
     try:

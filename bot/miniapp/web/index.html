@@ -279,7 +279,7 @@ function go(view) { S.view = view; render(); }
 
 // ---------------- Estadísticas (grupo y Panel Global comparten este bloque) ----------------
 const WIN = [['1h', '1 h'], ['6h', '6 h'], ['12h', '12 h'], ['day', 'Día'], ['week', 'Semana'], ['month', 'Mes'], ['year', 'Año']];
-const ACT = { ban: ['🔨', 'Baneo'], unban: ['🕊️', 'Desbaneo'], mute: ['🔇', 'Silencio'], unmute: ['🔊', 'Quitar silencio'], kick: ['👢', 'Expulsión'],
+const ACT = { ban: ['🔨', 'Baneo'], unban: ['🕊️', 'Desbaneo'], mute: ['🔇', 'Silencio'], unmute: ['🔊', 'Quitar silencio'], kick: ['👢', 'Expulsión'], fban: ['🌐', 'Fban (federación)'],
   warn: ['⚠️', 'Advertencia'], unwarn: ['✅', 'Quitar advertencia'], admin: ['⭐', 'Nuevo admin'], unadmin: ['⬇️', 'Quitar admin'], filtro_palabras: ['🚫', 'Filtro de palabras'], other: ['🛠️', 'Otras'] };
 const SXTABS = [['msgs', '💬', 'Mensajes'], ['admins', '🛡️', 'Admins'], ['hist', '📜', 'Historial'], ['top', '🏆', 'Rankings'], ['users', '🔎', 'Usuarios']];
 const fmtN = n => Number(n || 0).toLocaleString('es');

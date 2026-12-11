@@ -18,6 +18,7 @@ from database import Database
 from utils.action_stickers import send_action_sticker
 from utils.formatting import error, escape_md, humanize_seconds, mention, success
 from utils.parsing import resolve_target
+from utils.rich_message import h, reply_table, user_link
 from utils.permissions import can_moderate, check_bot_rights, check_executor_is_admin
 from utils.time_parser import parse_duration
 
@@ -94,7 +95,11 @@ async def _ban_impl(update: Update, context: ContextTypes.DEFAULT_TYPE, delete_r
         f"🛡 Administrador: {mention(executor.id, executor.first_name)}\n"
         f"📝 Motivo: {escape_md(reason)}"
     )
-    await _reply(update, text)
+    await reply_table(update, context, "🔨 Usuario baneado", [
+        ("👤 Usuario", user_link(resolved.user_id, resolved.display_name)),
+        ("🛡 Administrador", user_link(executor.id, executor.first_name)),
+        ("📝 Motivo", h(reason)),
+    ], text)
     await send_action_sticker(context.bot, chat.id, settings.sticker_ban)
 
     from handlers.ceo_brain import record_pattern  # import perezoso, evita ciclo
@@ -154,7 +159,11 @@ async def _kick_impl(update: Update, context: ContextTypes.DEFAULT_TYPE, delete_
         f"🛡 Administrador: {mention(executor.id, executor.first_name)}\n"
         f"📝 Motivo: {escape_md(reason)}"
     )
-    await _reply(update, text)
+    await reply_table(update, context, "👢 Usuario expulsado", [
+        ("👤 Usuario", user_link(resolved.user_id, resolved.display_name)),
+        ("🛡 Administrador", user_link(executor.id, executor.first_name)),
+        ("📝 Motivo", h(reason)),
+    ], text)
     await send_action_sticker(context.bot, chat.id, settings.sticker_completado)
 
     from handlers.ceo_brain import record_pattern  # import perezoso, evita ciclo
@@ -225,7 +234,12 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         f"⏱ Duración: {'Permanente' if not duration else escape_md(str(duration))}\n"
         f"📝 Motivo: {escape_md(reason)}"
     )
-    await _reply(update, text)
+    await reply_table(update, context, "🔇 Usuario silenciado", [
+        ("👤 Usuario", user_link(resolved.user_id, resolved.display_name)),
+        ("🛡 Administrador", user_link(executor.id, executor.first_name)),
+        ("⏱ Duración", "Permanente" if not duration else h(humanize_seconds(int(duration.total_seconds())))),
+        ("📝 Motivo", h(reason)),
+    ], text)
     await send_action_sticker(context.bot, chat.id, settings.sticker_mute)
 
     from handlers.ceo_brain import record_pattern  # import perezoso, evita ciclo
@@ -274,7 +288,10 @@ async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"👤 Usuario: {mention(resolved.user_id, resolved.display_name)}\n"
         f"🛡 Administrador: {mention(executor.id, executor.first_name)}"
     )
-    await _reply(update, text)
+    await reply_table(update, context, "🔊 Usuario reactivado", [
+        ("👤 Usuario", user_link(resolved.user_id, resolved.display_name)),
+        ("🛡 Administrador", user_link(executor.id, executor.first_name)),
+    ], text)
     await send_action_sticker(context.bot, chat.id, settings.sticker_completado)
 
 
@@ -325,7 +342,12 @@ async def _warn_impl(update: Update, context: ContextTypes.DEFAULT_TYPE, delete_
             f"📝 Motivo: {escape_md(reason)}\n"
             f"🔢 Advertencias: *{count}/{settings.warn_limit}*"
         )
-        await _reply(update, text)
+        await reply_table(update, context, "❗ Advertencia registrada", [
+            ("👤 Usuario", user_link(resolved.user_id, resolved.display_name)),
+            ("🛡 Administrador", user_link(executor.id, executor.first_name)),
+            ("📝 Motivo", h(reason)),
+            ("🔢 Advertencias", f"<b>{count}/{settings.warn_limit}</b>"),
+        ], text)
         return
 
     # Se alcanzó el límite: aplicar castigo configurado y reiniciar el contador.
@@ -336,9 +358,14 @@ async def _warn_impl(update: Update, context: ContextTypes.DEFAULT_TYPE, delete_
         f"❗ *{mention(resolved.user_id, resolved.display_name)} recibió {count} advertencias*\n"
         f"🛡 Administrador: {mention(executor.id, executor.first_name)}\n"
         f"📝 Motivo: {escape_md(reason)}\n"
-        f"{punishment_text}"
+        f"{escape_md(punishment_text)}"
     )
-    await _reply(update, text)
+    await reply_table(update, context, f"❗ {resolved.display_name} recibió {count} advertencias", [
+        ("👤 Usuario", user_link(resolved.user_id, resolved.display_name)),
+        ("🛡 Administrador", user_link(executor.id, executor.first_name)),
+        ("📝 Motivo", h(reason)),
+        ("⚖️ Castigo", h(punishment_text)),
+    ], text)
 
 
 async def warn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -372,10 +399,10 @@ async def _apply_warn_punishment(context: ContextTypes.DEFAULT_TYPE, chat_id: in
             until_date=until_date,
         )
         duration_text = "permanentemente" if settings.warn_mute_seconds == 0 else \
-            f"por {escape_md(humanize_seconds(settings.warn_mute_seconds))}"
+            f"por {humanize_seconds(settings.warn_mute_seconds)}"
         return f"🔇 Castigo aplicado: silenciado {duration_text}."
     except TelegramError as exc:
-        return f"⚠️ No se pudo aplicar el castigo automáticamente: {escape_md(str(exc))}"
+        return f"⚠️ No se pudo aplicar el castigo automáticamente: {exc}"
 
 
 async def unwarn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -408,7 +435,11 @@ async def unwarn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"🛡 Administrador: {mention(executor.id, executor.first_name)}\n"
         f"🔢 Advertencias: *{count}/{settings.warn_limit}*"
     )
-    await _reply(update, text)
+    await reply_table(update, context, "✅ Advertencia retirada", [
+        ("👤 Usuario", user_link(resolved.user_id, resolved.display_name)),
+        ("🛡 Administrador", user_link(executor.id, executor.first_name)),
+        ("🔢 Advertencias", f"<b>{count}/{settings.warn_limit}</b>"),
+    ], text)
     # Ojo: acá arriba "settings" es la variable local de db.get_group_settings,
     # no el config global — para el sticker genérico hay que ir por el módulo.
     await send_action_sticker(context.bot, chat.id, config.settings.sticker_completado)
@@ -450,5 +481,8 @@ async def unban_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         f"👤 Usuario: {mention(resolved.user_id, resolved.display_name)}\n"
         f"🛡 Administrador: {mention(executor.id, executor.first_name)}"
     )
-    await _reply(update, text)
+    await reply_table(update, context, "♻️ Usuario desbaneado", [
+        ("👤 Usuario", user_link(resolved.user_id, resolved.display_name)),
+        ("🛡 Administrador", user_link(executor.id, executor.first_name)),
+    ], text)
     await send_action_sticker(context.bot, chat.id, settings.sticker_completado)

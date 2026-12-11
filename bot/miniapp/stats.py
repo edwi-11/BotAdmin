@@ -13,7 +13,7 @@ from typing import Any, Optional
 
 WINDOWS = {"1h": 3600, "6h": 6 * 3600, "12h": 12 * 3600, "day": 86400,
            "week": 7 * 86400, "month": 30 * 86400, "year": 365 * 86400}
-ACTIONS = ("ban", "unban", "mute", "unmute", "kick", "warn", "unwarn")
+ACTIONS = ("ban", "unban", "mute", "unmute", "kick", "warn", "unwarn", "fban")
 PAGE = 30
 
 
