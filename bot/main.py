@@ -48,6 +48,14 @@ from handlers.activity_ranking import ranking_callback, top_command
 from handlers.anuncios import close_anuncios, init_anuncios, register_anuncios_handlers
 from utils.activity_stats import schedule_activity_resets, track_activity
 from utils.weekly_summary import count_new_members, schedule_weekly_summary
+from handlers.appeals import (
+    apelargrupo_command,
+    appeal_callback,
+    handle_appeal_start_deeplink,
+    try_consume_appeal_input,
+    try_consume_appeal_note,
+    try_consume_staff_forward,
+)
 from handlers.afk import brb_text_trigger, load_afk_cache, track_and_check_afk, unbrb_text_trigger
 from handlers.channel_lock import canal_command, canal_verify_callback, channel_gate
 from handlers.captcha import (
@@ -198,6 +206,7 @@ BOT_COMMANDS = [
     BotCommand("delwarn", "Advertir y borrar el mensaje respondido"),
     BotCommand("ban", "Banear a un usuario"),
     BotCommand("delban", "Banear y borrar el mensaje respondido"),
+    BotCommand("apelargrupo", "Configurar el grupo staff de apelaciones"),
     BotCommand("unban", "Desbanear a un usuario"),
     BotCommand("kick", "Expulsar a un usuario"),
     BotCommand("delkick", "Expulsar y borrar el mensaje respondido"),
@@ -504,6 +513,14 @@ async def on_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
     if await try_consume_captcha_log_forward(update, context):
         return
+    # Apelaciones: borrador del usuario (privado), texto opcional del staff y
+    # mensaje reenviado del grupo staff tras /apelargrupo.
+    if await try_consume_appeal_input(update, context):
+        return
+    if await try_consume_appeal_note(update, context):
+        return
+    if await try_consume_staff_forward(update, context):
+        return
     if await try_consume_anon_input(update, context):
         return
     if await try_consume_pending_secret_edit(update, context):
@@ -561,6 +578,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             )
             return
 
+    if await handle_appeal_start_deeplink(update, context):
+        return
     if await handle_secret_start_deeplink(update, context):
         return
     if await handle_anon_start_deeplink(update, context):
@@ -736,6 +755,8 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("setwelcomebotones", setwelcomebotones_command))
     application.add_handler(CommandHandler("resetwelcomebotones", resetwelcomebotones_command))
     application.add_handler(CommandHandler("delban", delban_command))
+    application.add_handler(CommandHandler("apelargrupo", apelargrupo_command))
+    application.add_handler(CallbackQueryHandler(appeal_callback, pattern=r"^ap:"))
     application.add_handler(CommandHandler("kick", kick_command))
     application.add_handler(CommandHandler("delkick", delkick_command))
     application.add_handler(CommandHandler("mute", mute_command))

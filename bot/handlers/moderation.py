@@ -18,6 +18,7 @@ from database import Database
 from utils.action_stickers import send_action_sticker
 from utils.formatting import error, escape_md, humanize_seconds, mention, success
 from utils.parsing import resolve_target
+from handlers.appeals import appeal_markup, dm_sanction, open_case
 from utils.rich_message import h, reply_table, user_link
 from utils.permissions import can_moderate, check_bot_rights, check_executor_is_admin
 from utils.time_parser import parse_duration
@@ -102,6 +103,11 @@ async def _ban_impl(update: Update, context: ContextTypes.DEFAULT_TYPE, delete_r
     ], text)
     await send_action_sticker(context.bot, chat.id, settings.sticker_ban)
 
+    # Apelación: el baneado ya no ve el grupo, así que se le avisa por privado.
+    case_id = await open_case(context, chat, "ban", resolved.user_id, resolved.display_name, reason, executor)
+    if case_id:
+        await dm_sanction(context, case_id, resolved.user_id, "ban", chat.title, reason, executor.first_name)
+
     from handlers.ceo_brain import record_pattern  # import perezoso, evita ciclo
     await record_pattern(update, context, "BAN", reason=reason)
 
@@ -165,6 +171,10 @@ async def _kick_impl(update: Update, context: ContextTypes.DEFAULT_TYPE, delete_
         ("📝 Motivo", h(reason)),
     ], text)
     await send_action_sticker(context.bot, chat.id, settings.sticker_completado)
+
+    case_id = await open_case(context, chat, "kick", resolved.user_id, resolved.display_name, reason, executor)
+    if case_id:
+        await dm_sanction(context, case_id, resolved.user_id, "kick", chat.title, reason, executor.first_name)
 
     from handlers.ceo_brain import record_pattern  # import perezoso, evita ciclo
     await record_pattern(update, context, "KICK", reason=reason)
@@ -234,12 +244,13 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         f"⏱ Duración: {'Permanente' if not duration else escape_md(str(duration))}\n"
         f"📝 Motivo: {escape_md(reason)}"
     )
+    case_id = await open_case(context, chat, "mute", resolved.user_id, resolved.display_name, reason, executor)
     await reply_table(update, context, "🔇 Usuario silenciado", [
         ("👤 Usuario", user_link(resolved.user_id, resolved.display_name)),
         ("🛡 Administrador", user_link(executor.id, executor.first_name)),
         ("⏱ Duración", "Permanente" if not duration else h(humanize_seconds(int(duration.total_seconds())))),
         ("📝 Motivo", h(reason)),
-    ], text)
+    ], text, reply_markup=appeal_markup(context, case_id) if case_id else None)
     await send_action_sticker(context.bot, chat.id, settings.sticker_mute)
 
     from handlers.ceo_brain import record_pattern  # import perezoso, evita ciclo
@@ -342,12 +353,13 @@ async def _warn_impl(update: Update, context: ContextTypes.DEFAULT_TYPE, delete_
             f"📝 Motivo: {escape_md(reason)}\n"
             f"🔢 Advertencias: *{count}/{settings.warn_limit}*"
         )
+        case_id = await open_case(context, chat, "warn", resolved.user_id, resolved.display_name, reason, executor)
         await reply_table(update, context, "❗ Advertencia registrada", [
             ("👤 Usuario", user_link(resolved.user_id, resolved.display_name)),
             ("🛡 Administrador", user_link(executor.id, executor.first_name)),
             ("📝 Motivo", h(reason)),
             ("🔢 Advertencias", f"<b>{count}/{settings.warn_limit}</b>"),
-        ], text)
+        ], text, reply_markup=appeal_markup(context, case_id) if case_id else None)
         return
 
     # Se alcanzó el límite: aplicar castigo configurado y reiniciar el contador.
@@ -360,12 +372,18 @@ async def _warn_impl(update: Update, context: ContextTypes.DEFAULT_TYPE, delete_
         f"📝 Motivo: {escape_md(reason)}\n"
         f"{escape_md(punishment_text)}"
     )
+    case_id = await open_case(context, chat, "warn", resolved.user_id, resolved.display_name,
+                              f"{reason} ({punishment_text})", executor)
     await reply_table(update, context, f"❗ {resolved.display_name} recibió {count} advertencias", [
         ("👤 Usuario", user_link(resolved.user_id, resolved.display_name)),
         ("🛡 Administrador", user_link(executor.id, executor.first_name)),
         ("📝 Motivo", h(reason)),
         ("⚖️ Castigo", h(punishment_text)),
-    ], text)
+    ], text, reply_markup=appeal_markup(context, case_id) if case_id else None)
+    # Si el castigo lo saca del grupo (ban/kick) ya no verá la tabla: se le avisa por privado.
+    if case_id and settings.warn_action in ("ban", "kick"):
+        await dm_sanction(context, case_id, resolved.user_id, "warn", chat.title,
+                          f"{reason} ({punishment_text})", executor.first_name)
 
 
 async def warn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

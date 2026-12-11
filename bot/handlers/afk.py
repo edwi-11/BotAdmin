@@ -39,6 +39,9 @@ logger = logging.getLogger(__name__)
 # Coincide con "brb" al inicio del mensaje (sin importar mayúsculas/minúsculas),
 # seguido opcionalmente de un motivo. No dispara con palabras como "brbrb".
 _BRB_TEXT_PATTERN = re.compile(r"^brb\b[\s:,-]*(.*)$", re.IGNORECASE | re.DOTALL)
+# "brb" como ÚLTIMA palabra del mensaje ("oh viene el brb", "ya vengo, brb!").
+# \b evita que dispare con "unbrb" o "brbrb".
+_BRB_END_PATTERN = re.compile(r"\bbrb\b[\s.!?¡¿,;:)\]]*$", re.IGNORECASE)
 # "unbrb" (sin "/"), sola o seguida de cualquier cosa al inicio del mensaje.
 _UNBRB_TEXT_PATTERN = re.compile(r"^unbrb\b", re.IGNORECASE)
 
@@ -66,16 +69,19 @@ async def _is_afk_enabled_here(db: Database, chat) -> bool:
     return settings.afk_enabled
 
 
-async def _activate_afk(update: Update, context: ContextTypes.DEFAULT_TYPE, reason: Optional[str]) -> None:
+async def _activate_afk(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, reason: Optional[str], quiet_if_disabled: bool = False
+) -> None:
     user = update.effective_user
     chat = update.effective_chat
     db = _get_db(context)
     cache = _get_cache(context)
 
     if not await _is_afk_enabled_here(db, chat):
-        await update.effective_message.reply_text(
-            "⚠️ El estado AFK está desactivado en este grupo\\.", parse_mode=ParseMode.MARKDOWN_V2
-        )
+        if not quiet_if_disabled:
+            await update.effective_message.reply_text(
+                "⚠️ El estado AFK está desactivado en este grupo\\.", parse_mode=ParseMode.MARKDOWN_V2
+            )
         return
 
     record = await db.set_afk(
@@ -116,14 +122,19 @@ async def brb_text_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if message is None or user is None or user.is_bot:
         return False
 
-    text = message.text or ""
-    match = _BRB_TEXT_PATTERN.match(text.strip())
-    if not match:
-        return False
+    text = (message.text or "").strip()
+    match = _BRB_TEXT_PATTERN.match(text)
+    if match:
+        # "brb almorzando" -> brb al INICIO, lo que sigue es el motivo.
+        await _activate_afk(update, context, match.group(1).strip() or None)
+        return True
 
-    reason = match.group(1).strip() or None
-    await _activate_afk(update, context, reason)
-    return True
+    if _BRB_END_PATTERN.search(text):
+        # "oh viene el brb" -> brb como ÚLTIMA palabra, sin motivo. Si el AFK
+        # está apagado en el grupo no avisamos (es una frase casual).
+        await _activate_afk(update, context, None, quiet_if_disabled=True)
+        return True
+    return False
 
 
 async def unbrb_text_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -173,11 +184,14 @@ async def unbrb_text_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 def _extract_mentioned_usernames(message) -> list[str]:
+    """@usernames del mensaje. Usa parse_entities de PTB, que maneja bien los
+    offsets en UTF-16 (con emojis antes de la mención, slicing a mano fallaba)."""
     usernames: list[str] = []
-    text = message.text or message.caption or ""
-    for entity in tuple(message.entities or ()) + tuple(message.caption_entities or ()):
-        if entity.type == MessageEntityType.MENTION:
-            usernames.append(text[entity.offset: entity.offset + entity.length].lstrip("@").lower())
+    for parsed in (
+        message.parse_entities([MessageEntityType.MENTION]),
+        message.parse_caption_entities([MessageEntityType.MENTION]),
+    ):
+        usernames.extend(t.lstrip("@").lower() for t in parsed.values())
     return usernames
 
 
@@ -264,8 +278,13 @@ async def track_and_check_afk(update: Update, context: ContextTypes.DEFAULT_TYPE
             checked.add(target_id)
 
     # 3b) Menciones por @username
+    afk_by_username = {r.username.lower(): uid for uid, r in cache.items() if r.username}
     for username in _extract_mentioned_usernames(message):
-        target_id = await db.get_user_id_by_username(username)
+        # 1) Caché AFK en memoria (instantáneo y no depende de la tabla users).
+        target_id = afk_by_username.get(username)
+        # 2) Tabla de usuarios conocidos.
+        if target_id is None:
+            target_id = await db.get_user_id_by_username(username)
         if target_id is None:
             # Respaldo: si nunca vimos a ese usuario escribir un mensaje,
             # a Telegram directamente para resolver el @username (funciona
