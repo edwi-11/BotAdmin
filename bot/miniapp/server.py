@@ -16,9 +16,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import io
 import json
 import logging
 import mimetypes
+import re
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -105,6 +107,28 @@ def validate_init_data(init_data: str, bot_token: str) -> dict[str, Any]:
     return user
 
 
+def _sticker_to_png(webp: bytes, story: bool) -> bytes:
+    """WEBP -> PNG. 'story' lo centra sobre un fondo vertical 1080x1920 (formato de historia)."""
+    from PIL import Image
+    im = Image.open(io.BytesIO(webp)).convert("RGBA")
+    out = io.BytesIO()
+    if not story:
+        im.save(out, "PNG")
+        return out.getvalue()
+    w, h = 1080, 1920
+    from PIL import ImageDraw
+    bg = Image.new("RGB", (w, h))
+    draw = ImageDraw.Draw(bg)
+    for y in range(h):
+        t = y / (h - 1)
+        draw.line([(0, y), (w, y)], fill=(int(20 + 44 * t), int(16 + 20 * t), int(44 + 78 * t)))
+    scale = min(960 / im.width, 1400 / im.height)
+    im = im.resize((max(1, int(im.width * scale)), max(1, int(im.height * scale))), Image.LANCZOS)
+    bg.paste(im, ((w - im.width) // 2, (h - im.height) // 2), im)
+    bg.save(out, "PNG")
+    return out.getvalue()
+
+
 class MiniAppServer:
     def __init__(self, application) -> None:
         self.app = application
@@ -112,6 +136,11 @@ class MiniAppServer:
         self._groups_cache: dict[int, tuple[float, list[dict]]] = {}
         self._avatar_cache: dict[int, tuple[float, Optional[bytes]]] = {}
         self._limiter = gs.LoginLimiter()
+        # Módulo de stickers: cachés en memoria (membresía, avatares, archivos, datos del chat)
+        self._member_cache: dict[tuple[int, int], tuple[float, bool]] = {}
+        self._uavatar_cache: dict[int, tuple[float, Optional[bytes]]] = {}
+        self._file_cache: dict[int, bytes] = {}
+        self._chat_cache: dict[int, tuple[float, str, Optional[str]]] = {}
 
     # ------------------------------------------------------------------ #
     @property
@@ -154,8 +183,11 @@ class MiniAppServer:
                 if key == "initData" and not headers.get("x-telegram-init-data"):
                     headers["x-telegram-init-data"] = value
             path = unquote(target.split("?", 1)[0])
+            headers["x-query-string"] = query_string
             if path.startswith("/api/"):
                 status, ctype, payload = await self._api(method, path, headers, body)
+            elif path.startswith("/pub/sticker/"):
+                status, ctype, payload = await self._public_sticker(path, query_string)
             else:
                 status, ctype, payload = self._static(path)
         except ApiError as exc:
@@ -168,7 +200,12 @@ class MiniAppServer:
             status, ctype, payload = 500, "application/json", json.dumps({"error": "Error interno."}).encode()
         reason = {200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
                   413: "Payload Too Large", 429: "Too Many Requests", 500: "Internal Server Error"}.get(status, "OK")
-        extra = "Cache-Control: no-store\r\n" if ctype.startswith("application/json") else "Cache-Control: public, max-age=300\r\n"
+        if ctype.startswith("application/json"):
+            extra = "Cache-Control: no-store\r\n"
+        elif path.startswith("/api/"):
+            extra = "Cache-Control: private, max-age=3600\r\n"
+        else:
+            extra = "Cache-Control: public, max-age=300\r\n"
         writer.write(
             f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(payload)}\r\n"
             f"{extra}X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n".encode() + payload
@@ -202,34 +239,9 @@ class MiniAppServer:
             except ValueError:
                 raise ApiError(400, "JSON inválido.")
 
-        # Catálogo de stickers sociales. El usuario debe pertenecer al grupo.
-        if len(parts) == 2 and parts[0] == "stickers" and parts[1].lstrip("-").isdigit() and method == "GET":
-            gid = int(parts[1])
-            try:
-                member = await self.bot.get_chat_member(gid, uid)
-                if member.status in ("left", "kicked"):
-                    raise ApiError(403, "Debes pertenecer al grupo para ver sus stickers.")
-            except TelegramError:
-                raise ApiError(403, "No se pudo verificar tu acceso al grupo.")
-            cur = await self.db.conn.execute(
-                "SELECT id,author_name,likes,dislikes,created_at FROM quote_stickers "
-                "WHERE group_id=? ORDER BY likes DESC, created_at DESC LIMIT 100", (gid,))
-            return self._json({"stickers": [dict(r) for r in await cur.fetchall()]})
-        if len(parts) == 2 and parts[0] == "sticker-file" and parts[1].isdigit() and method == "GET":
-            cur = await self.db.conn.execute(
-                "SELECT group_id,file_id FROM quote_stickers WHERE id=?", (int(parts[1]),))
-            rec = await cur.fetchone()
-            if rec is None:
-                raise ApiError(404, "Sticker no encontrado.")
-            try:
-                member = await self.bot.get_chat_member(rec["group_id"], uid)
-                if member.status in ("left", "kicked"):
-                    raise ApiError(403, "No tienes acceso a este grupo.")
-            except TelegramError:
-                raise ApiError(403, "No se pudo verificar tu acceso al grupo.")
-            tg_file = await self.bot.get_file(rec["file_id"])
-            payload = bytes(await tg_file.download_as_bytearray())
-            return 200, "image/webp", payload
+        # Módulo de stickers sociales (cualquier miembro del grupo).
+        if parts and parts[0] in ("stickers", "sticker", "sticker-file"):
+            return await self._stickers_api(method, parts, uid, headers, data)
 
         if parts == ["me"]:
             return self._json({"id": uid, "name": user.get("first_name", ""), "username": user.get("username"),
@@ -289,6 +301,262 @@ class MiniAppServer:
             result.append({"id": g.group_id, "title": g.title, "members": g.member_count})
         self._groups_cache[uid] = (time.time(), result)
         return result
+
+    # ------------------------------------------------------------------ #
+    # Stickers sociales (módulo estilo "citas": lista, detalle, votos, etc.)
+    # ------------------------------------------------------------------ #
+    async def _require_member(self, uid: int, gid: int) -> None:
+        if is_owner(uid):
+            return
+        key = (gid, uid)
+        cached = self._member_cache.get(key)
+        if cached and time.time() - cached[0] < 120:
+            ok = cached[1]
+        else:
+            try:
+                m = await self.bot.get_chat_member(gid, uid)
+                ok = m.status not in ("left", "kicked")
+            except TelegramError:
+                ok = False
+            self._member_cache[key] = (time.time(), ok)
+        if not ok:
+            raise ApiError(403, "Debes pertenecer al grupo para ver sus stickers.")
+
+    async def _chat_info(self, gid: int) -> tuple[str, Optional[str]]:
+        cached = self._chat_cache.get(gid)
+        if not cached or time.time() - cached[0] > 3600:
+            title, username = "Grupo", None
+            try:
+                chat = await self.bot.get_chat(gid)
+                title, username = chat.title or "Grupo", chat.username
+            except TelegramError:
+                pass
+            cached = (time.time(), title, username)
+            self._chat_cache[gid] = cached
+        return cached[1], cached[2]
+
+    async def _sticker_rec(self, sid: int):
+        cur = await self.db.conn.execute("SELECT * FROM quote_stickers WHERE id=?", (sid,))
+        rec = await cur.fetchone()
+        if rec is None:
+            raise ApiError(404, "Sticker no encontrado.")
+        return rec
+
+    async def _sticker_bytes(self, rec) -> bytes:
+        sid = rec["id"]
+        blob = self._file_cache.get(sid)
+        if blob is None:
+            tg_file = await self.bot.get_file(rec["file_id"])
+            blob = bytes(await tg_file.download_as_bytearray())
+            if len(self._file_cache) >= 300:
+                self._file_cache.pop(next(iter(self._file_cache)))
+            self._file_cache[sid] = blob
+        return blob
+
+    @staticmethod
+    def _people(rec) -> list[dict]:
+        try:
+            raw = json.loads(rec["participants"]) if rec["participants"] else []
+        except (ValueError, TypeError):
+            raw = []
+        people = [{"id": p.get("id"), "name": p.get("name") or "Usuario"} for p in raw if isinstance(p, dict)]
+        if not people and rec["author_id"] is not None:
+            people = [{"id": rec["author_id"], "name": rec["author_name"]}]
+        return people
+
+    async def _summaries(self, where: str, args: list, order: str, limit: int, offset: int = 0) -> list[dict]:
+        cur = await self.db.conn.execute(
+            "SELECT q.id,q.group_id,q.author_id,q.author_name,q.likes,q.dislikes,q.created_at,"
+            "(SELECT COUNT(*) FROM quote_stickers q2 WHERE q2.group_id=q.group_id AND q2.id<=q.id) AS num "
+            f"FROM quote_stickers q WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?", [*args, limit, offset])
+        return [{"id": r["id"], "num": r["num"], "author_id": r["author_id"], "author_name": r["author_name"],
+                 "likes": r["likes"], "dislikes": r["dislikes"], "score": r["likes"] - r["dislikes"],
+                 "created_at": r["created_at"]} for r in await cur.fetchall()]
+
+    async def _stickers_api(self, method: str, parts: list, uid: int, headers: dict, data: dict):
+        qs = dict(parse_qsl(headers.get("x-query-string", ""), keep_blank_values=True))
+        n = len(parts)
+        isint = lambda x: x.lstrip("-").isdigit()  # noqa: E731
+        if parts[0] == "stickers" and n >= 2 and isint(parts[1]) and method == "GET":
+            gid = int(parts[1])
+            await self._require_member(uid, gid)
+            if n == 2:
+                return self._json(await self._stickers_list(gid, qs))
+            if n == 3 and parts[2] == "avatar":
+                return await self._avatar(gid)
+            if n == 5 and parts[2] == "user" and isint(parts[3]) and parts[4] == "avatar":
+                return await self._user_avatar(gid, int(parts[3]))
+        if parts[0] == "sticker" and n >= 2 and parts[1].isdigit():
+            rec = await self._sticker_rec(int(parts[1]))
+            await self._require_member(uid, rec["group_id"])
+            if n == 2 and method == "GET":
+                return self._json(await self._sticker_detail(rec, uid))
+            if n == 3 and method == "POST" and parts[2] == "vote":
+                return self._json(await self._sticker_vote(rec, uid, data.get("vote")))
+            if n == 3 and method == "POST" and parts[2] == "send":
+                try:
+                    await self.bot.send_sticker(uid, rec["file_id"])
+                except TelegramError:
+                    raise ApiError(400, "Abre el bot en privado y toca Iniciar para poder enviártelo.")
+                return self._json({"ok": True})
+        if parts[0] == "sticker-file" and n == 2 and parts[1].isdigit() and method == "GET":
+            rec = await self._sticker_rec(int(parts[1]))
+            await self._require_member(uid, rec["group_id"])
+            return 200, "image/webp", await self._sticker_bytes(rec)
+        raise ApiError(404, "Ruta no encontrada.")
+
+    async def _stickers_list(self, gid: int, qs: dict) -> dict:
+        try:
+            offset, limit = max(0, int(qs.get("offset", "0"))), min(60, max(1, int(qs.get("limit", "30"))))
+        except ValueError:
+            offset, limit = 0, 30
+        where, args = "q.group_id=?", [gid]
+        author = qs.get("author", "")
+        if author.lstrip("-").isdigit():
+            where += " AND q.author_id=?"
+            args.append(int(author))
+        order = "q.created_at DESC, q.id DESC" if qs.get("sort") == "new" else \
+            "(q.likes-q.dislikes) DESC, q.created_at DESC, q.id DESC"
+        cur = await self.db.conn.execute(f"SELECT COUNT(*) FROM quote_stickers q WHERE {where}", args)
+        total = (await cur.fetchone())[0]
+        items = await self._summaries(where, args, order, limit, offset)
+        title, _ = await self._chat_info(gid)
+        author_name = None
+        if author.lstrip("-").isdigit():
+            cur = await self.db.conn.execute(
+                "SELECT author_name FROM quote_stickers WHERE group_id=? AND author_id=? ORDER BY id DESC LIMIT 1",
+                (gid, int(author)))
+            row = await cur.fetchone()
+            author_name = row[0] if row else None
+        return {"stickers": items, "total": total, "has_more": offset + len(items) < total,
+                "group": {"id": gid, "title": title}, "author_name": author_name}
+
+    async def _sticker_detail(self, rec, uid: int) -> dict:
+        d = dict(rec)
+        sid, gid = d["id"], d["group_id"]
+        c = self.db.conn
+        score = d["likes"] - d["dislikes"]
+        cur = await c.execute(
+            "SELECT COUNT(*)+1 FROM quote_stickers WHERE group_id=? AND (likes-dislikes>? OR (likes-dislikes=? "
+            "AND (created_at>? OR (created_at=? AND id>?))))",
+            (gid, score, score, d["created_at"], d["created_at"], sid))
+        rank = (await cur.fetchone())[0]
+        cur = await c.execute("SELECT COUNT(*) FROM quote_stickers WHERE group_id=? AND id<=?", (gid, sid))
+        num = (await cur.fetchone())[0]
+        cur = await c.execute("SELECT vote FROM quote_sticker_votes WHERE sticker_id=? AND user_id=?", (sid, uid))
+        mv = await cur.fetchone()
+        more_author, author_total = [], 0
+        if d["author_id"] is not None:
+            more_author = await self._summaries("q.group_id=? AND q.author_id=? AND q.id<>?",
+                                                [gid, d["author_id"], sid],
+                                                "(q.likes-q.dislikes) DESC, q.created_at DESC", 12)
+            cur = await c.execute("SELECT COUNT(*) FROM quote_stickers WHERE group_id=? AND author_id=?",
+                                  (gid, d["author_id"]))
+            author_total = (await cur.fetchone())[0]
+        more_group = await self._summaries("q.group_id=? AND q.id<>?", [gid, sid], "q.created_at DESC, q.id DESC", 12)
+        title, username = await self._chat_info(gid)
+        link = None
+        if username:
+            link = f"https://t.me/{username}/{d['message_id']}"
+        elif str(gid).startswith("-100"):
+            link = f"https://t.me/c/{str(gid)[4:]}/{d['message_id']}"
+        people = self._people(rec)
+        qb = {"id": d.get("quoted_by_id"), "name": d.get("quoted_by_name")} if d.get("quoted_by_name") else None
+        out = {"id": sid, "num": num, "group_id": gid, "group_title": title, "rank": rank,
+               "author_id": d["author_id"], "author_name": d["author_name"], "quoted_by": qb,
+               "people": people, "likes": d["likes"], "dislikes": d["dislikes"], "score": score,
+               "my_vote": mv[0] if mv else 0, "created_at": d["created_at"],
+               "more_author": more_author, "author_total": author_total, "more_group": more_group,
+               "group_link": link, "save_url": None, "story_url": None}
+        if settings.miniapp_url.startswith("https://"):
+            out["save_url"] = self._pub_url(sid, "save")
+            out["story_url"] = self._pub_url(sid, "story")
+        return out
+
+    async def _sticker_vote(self, rec, uid: int, vote) -> dict:
+        if vote not in (-1, 1):
+            raise ApiError(400, "Voto inválido.")
+        sid, gid = rec["id"], rec["group_id"]
+        c = self.db.conn
+        cur = await c.execute("SELECT vote FROM quote_sticker_votes WHERE sticker_id=? AND user_id=?", (sid, uid))
+        prev = await cur.fetchone()
+        if prev and prev[0] == vote:  # tocar de nuevo quita el voto
+            await c.execute("DELETE FROM quote_sticker_votes WHERE sticker_id=? AND user_id=?", (sid, uid))
+            mine = 0
+        elif prev:
+            await c.execute("UPDATE quote_sticker_votes SET vote=?,created_at=? WHERE sticker_id=? AND user_id=?",
+                            (vote, int(time.time()), sid, uid))
+            mine = vote
+        else:
+            await c.execute("INSERT INTO quote_sticker_votes(sticker_id,user_id,vote,created_at) VALUES(?,?,?,?)",
+                            (sid, uid, vote, int(time.time())))
+            mine = vote
+        await c.execute(
+            "UPDATE quote_stickers SET "
+            "likes=(SELECT COUNT(*) FROM quote_sticker_votes WHERE sticker_id=? AND vote=1),"
+            "dislikes=(SELECT COUNT(*) FROM quote_sticker_votes WHERE sticker_id=? AND vote=-1) WHERE id=?",
+            (sid, sid, sid))
+        await c.commit()
+        cur = await c.execute("SELECT likes,dislikes FROM quote_stickers WHERE id=?", (sid,))
+        counts = await cur.fetchone()
+        likes, dislikes = counts[0], counts[1]
+        try:  # mantiene al día los contadores del teclado bajo el sticker en el grupo
+            from handlers.quote_sticker import _sticker_keyboard
+            await self.bot.edit_message_reply_markup(
+                chat_id=gid, message_id=rec["message_id"],
+                reply_markup=_sticker_keyboard(sid, likes, dislikes, gid, self.bot.username))
+        except Exception:  # noqa: BLE001
+            pass
+        return {"likes": likes, "dislikes": dislikes, "score": likes - dislikes, "my_vote": mine}
+
+    async def _user_avatar(self, gid: int, target: int) -> tuple[int, str, bytes]:
+        cur = await self.db.conn.execute(
+            "SELECT 1 FROM quote_stickers WHERE group_id=? AND (author_id=? OR quoted_by_id=? "
+            "OR participants LIKE ?) LIMIT 1", (gid, target, target, f'%"id": {target}%'))
+        if await cur.fetchone() is None:
+            return 404, "text/plain", b"no photo"
+        cached = self._uavatar_cache.get(target)
+        if not cached or time.time() - cached[0] > 3600:
+            blob: Optional[bytes] = None
+            try:
+                photos = await self.bot.get_user_profile_photos(target, limit=1)
+                if photos.total_count and photos.photos:
+                    f = await self.bot.get_file(photos.photos[0][0].file_id)
+                    blob = bytes(await f.download_as_bytearray())
+            except TelegramError:
+                blob = None
+            cached = (time.time(), blob)
+            self._uavatar_cache[target] = cached
+        if not cached[1]:
+            return 404, "text/plain", b"no photo"
+        return 200, "image/jpeg", cached[1]
+
+    # --- URLs firmadas: Telegram necesita una URL pública para "A historia" y "Guardar" ---
+    @staticmethod
+    def _sign(sid: int, exp: int, variant: str) -> str:
+        msg = f"stk:{sid}:{exp}:{variant}".encode()
+        return hmac.new(settings.bot_token.encode(), msg, hashlib.sha256).hexdigest()[:32]
+
+    def _pub_url(self, sid: int, variant: str) -> str:
+        exp = int(time.time()) + 7200
+        return f"{settings.miniapp_url}/pub/sticker/{sid}.png?v={variant}&e={exp}&t={self._sign(sid, exp, variant)}"
+
+    async def _public_sticker(self, path: str, query_string: str) -> tuple[int, str, bytes]:
+        m = re.fullmatch(r"/pub/sticker/(\d+)\.png", path)
+        q = dict(parse_qsl(query_string))
+        variant = q.get("v", "save")
+        try:
+            exp = int(q.get("e", "0"))
+        except ValueError:
+            exp = 0
+        if not m or variant not in ("save", "story") or exp < time.time():
+            return 403, "text/plain", b"Forbidden"
+        sid = int(m.group(1))
+        if not hmac.compare_digest(self._sign(sid, exp, variant), q.get("t", "")):
+            return 403, "text/plain", b"Forbidden"
+        rec = await self._sticker_rec(sid)
+        png = await asyncio.to_thread(_sticker_to_png, await self._sticker_bytes(rec), variant == "story")
+        return 200, "image/png", png
 
     async def _avatar(self, gid: int) -> tuple[int, str, bytes]:
         cached = self._avatar_cache.get(gid)

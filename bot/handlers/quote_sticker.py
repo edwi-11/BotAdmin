@@ -66,7 +66,9 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
+import os
 import random
 import re
 import time
@@ -86,6 +88,7 @@ from telegram.ext import ContextTypes
 from config import settings
 from utils.formatting import error
 from utils.message_log import describe_media, get_previous, get_stub
+from utils.permissions import is_owner
 from utils.telegram_media import (
     MediaThumb,
     _download_image,
@@ -118,27 +121,30 @@ def _sticker_keyboard(sticker_id: int, likes: int, dislikes: int, group_id: int,
     if settings.miniapp_direct_link:
         base = settings.miniapp_direct_link.strip().rstrip("/")
         sep = "&" if "?" in base else "?"
-        url = f"{base}{sep}startapp=stickers_{group_id}"
+        url = f"{base}{sep}startapp=stickers_{group_id}_{sticker_id}"
         rows.append([InlineKeyboardButton("✨ Mini App", url=url)])
     elif username:
-        url = f"https://t.me/{username}?startapp=stickers_{group_id}"
+        url = f"https://t.me/{username}?startapp=stickers_{group_id}_{sticker_id}"
         rows.append([InlineKeyboardButton("✨ Mini App", url=url)])
     return InlineKeyboardMarkup(rows)
 
 
 async def _save_sticker_record(context, group_id: int, sent_message, author_id, author_name: str,
-                               source_message_id: int) -> Optional[int]:
+                               source_message_id: int, quoted_by: Optional[tuple] = None,
+                               participants: Optional[list] = None) -> Optional[int]:
     sticker = getattr(sent_message, "sticker", None)
     if sticker is None:
         return None
     db = context.application.bot_data.get("db")
     if db is None:
         return None
+    qb_id, qb_name = (quoted_by or (None, None))
     cur = await db.conn.execute(
-        "INSERT INTO quote_stickers(group_id,message_id,file_id,author_id,author_name,source_message_id,created_at) "
-        "VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO quote_stickers(group_id,message_id,file_id,author_id,author_name,source_message_id,created_at,"
+        "quoted_by_id,quoted_by_name,participants) VALUES(?,?,?,?,?,?,?,?,?,?)",
         (group_id, sent_message.message_id, sticker.file_id, author_id, author_name,
-         source_message_id, int(time.time())),
+         source_message_id, int(time.time()), qb_id, qb_name,
+         json.dumps(participants, ensure_ascii=False) if participants else None),
     )
     await db.conn.commit()
     sid = cur.lastrowid
@@ -199,58 +205,122 @@ async def sticker_vote_callback(update: Update, context: ContextTypes.DEFAULT_TY
     await query.answer("¡Voto registrado!")
 
 
+async def _limpiar_where(context, chat_id: int, mode: str) -> tuple[str, tuple]:
+    if mode == "auto":  # solo los que publicó/generó el propio bot
+        return "group_id=? AND quoted_by_id=?", (chat_id, context.bot.id)
+    return "group_id=?", (chat_id,)
+
+
+async def limpiar_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/limpiar (solo owner, dentro del grupo): borra los stickers guardados del grupo.
+    /limpiar auto -> solo los generados por el bot; /limpiar -> todos (pide confirmación)."""
+    message, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    if not message or not chat or not user or not is_owner(user.id):
+        return
+    if chat.type not in ("group", "supergroup"):
+        await message.reply_text("Este comando se usa dentro del grupo.")
+        return
+    db = context.application.bot_data.get("db")
+    if db is None:
+        return
+    mode = "auto" if context.args and context.args[0].lower() in ("auto", "bot") else "all"
+    where, args = await _limpiar_where(context, chat.id, mode)
+    cur = await db.conn.execute(f"SELECT COUNT(*) FROM quote_stickers WHERE {where}", args)
+    total = (await cur.fetchone())[0]
+    if not total:
+        await message.reply_text("No hay stickers guardados para borrar.")
+        return
+    what = "generados por el bot" if mode == "auto" else "guardados"
+    await message.reply_text(
+        f"🧹 ¿Borrar {total} stickers {what} de este grupo? Se pierden también sus votos y no se puede deshacer.",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ Sí, borrar", callback_data=f"qlimp:y:{mode}"),
+            InlineKeyboardButton("✖️ Cancelar", callback_data="qlimp:n"),
+        ]]),
+    )
+
+
+async def limpiar_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if not query or not query.message or not is_owner(query.from_user.id):
+        if query:
+            await query.answer("Solo el owner puede hacer esto.", show_alert=True)
+        return
+    parts = (query.data or "").split(":")
+    if parts[1:2] != ["y"]:
+        await query.edit_message_text("Cancelado. No se borró nada.")
+        await query.answer()
+        return
+    db = context.application.bot_data.get("db")
+    if db is None:
+        await query.answer("No disponible.", show_alert=True)
+        return
+    mode = parts[2] if len(parts) > 2 and parts[2] in ("all", "auto") else "all"
+    where, args = await _limpiar_where(context, query.message.chat.id, mode)
+    cur = await db.conn.execute(f"SELECT COUNT(*) FROM quote_stickers WHERE {where}", args)
+    total = (await cur.fetchone())[0]
+    await db.conn.execute(
+        f"DELETE FROM quote_sticker_votes WHERE sticker_id IN (SELECT id FROM quote_stickers WHERE {where})", args)
+    await db.conn.execute(f"DELETE FROM quote_stickers WHERE {where}", args)
+    await db.conn.commit()
+    await query.edit_message_text(f"🧹 Listo: se borraron {total} stickers guardados.")
+    await query.answer("Borrado")
+
+
+# Cada cuánto el bot publica un sticker ya guardado en cada grupo (por defecto 30 min).
+# Se puede cambiar con AUTO_STICKER_MINUTES en el .env.
+try:
+    AUTO_STICKER_INTERVAL = max(60, int(os.getenv("AUTO_STICKER_MINUTES", "30") or 30) * 60)
+except ValueError:
+    AUTO_STICKER_INTERVAL = 30 * 60
+
+
 async def maybe_auto_sticker(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Publica un sticker cada intervalo aleatorio de mensajes del grupo."""
+    """Cada AUTO_STICKER_INTERVAL segundos envía un sticker YA HECHO y guardado del grupo,
+    respondiendo al último mensaje enviado en el grupo.
+
+    NUNCA genera una cita nueva ni guarda registros nuevos: solo reenvía uno de los
+    stickers existentes (los más votados tienen más probabilidad y no se repiten los
+    últimos 10). Si el grupo aún no tiene stickers guardados, no hace nada.
+    """
     message = update.effective_message
     chat = update.effective_chat
     if not message or not chat or chat.type not in ("group", "supergroup"):
         return
     if not message.from_user or message.from_user.is_bot or message.text and message.text.startswith("/"):
         return
+    now = time.time()
     states = context.application.bot_data.setdefault("quote_auto_state", {})
-    state = states.setdefault(chat.id, {"left": random.randint(18, 34)})
-    state["left"] -= 1
-    if state["left"] > 0:
+    state = states.get(chat.id)
+    if state is None:  # primer mensaje visto: arranca el reloj, no envía nada todavía
+        states[chat.id] = {"next_at": now + AUTO_STICKER_INTERVAL, "recent": []}
         return
-    state["left"] = random.randint(18, 34)
+    if now < state["next_at"]:
+        return
+    state["next_at"] = now + AUTO_STICKER_INTERVAL  # antes de cualquier await: evita envíos dobles
     db = context.application.bot_data.get("db")
     if db is None:
         return
     try:
-        # A veces rescata una publicación popular; otras crea una nueva cita
-        # a partir de un mensaje anterior para que siempre haya descubrimiento.
         cur = await db.conn.execute(
-            "SELECT file_id,author_id,author_name,source_message_id FROM quote_stickers "
-            "WHERE group_id=? ORDER BY (likes * 1.0 + 1) DESC, created_at DESC LIMIT 25", (chat.id,))
-        popular = await cur.fetchall()
-        if popular and random.random() < 0.55:
-            weights = [max(1, int(r["likes"] or 0) + 1) for r in popular]
-            chosen = random.choices(popular, weights=weights, k=1)[0]
-            sent = await context.bot.send_sticker(
-                chat.id, chosen["file_id"], reply_to_message_id=message.message_id,
-                allow_sending_without_reply=True,
-            )
-            await _save_sticker_record(context, chat.id, sent, chosen["author_id"],
-                                       chosen["author_name"], message.message_id)
+            "SELECT id,file_id,likes,dislikes FROM quote_stickers WHERE group_id=? "
+            "ORDER BY RANDOM() LIMIT 60", (chat.id,))
+        rows = await cur.fetchall()
+        if not rows:
             return
-
-        previous = get_previous(chat.id, message.message_id, 25)
-        candidates = [x for x in previous if x.msg and x.user_id != context.bot.id]
-        if not candidates:
-            return
-        stub = random.choice(candidates)
-        row = await _row_from_message(context.bot, stub.msg, with_avatar=True, with_media=True,
-                                      chat_id=chat.id, with_status=True)
-        if not row.text and row.media is None and row.attachment is None:
-            return
-        buf = await _render_rows(context.bot, [row], None, False)
-        sent = await context.bot.send_sticker(
-            chat.id, buf, reply_to_message_id=stub.message_id,
+        pool = [r for r in rows if r["id"] not in state["recent"]] or rows
+        weights = [max(1, int(r["likes"] or 0) - int(r["dislikes"] or 0) + 1) for r in pool]
+        chosen = random.choices(pool, weights=weights, k=1)[0]
+        await context.bot.send_sticker(
+            chat.id, chosen["file_id"], reply_to_message_id=message.message_id,
             allow_sending_without_reply=True,
+            reply_markup=_sticker_keyboard(chosen["id"], chosen["likes"], chosen["dislikes"],
+                                           chat.id, context.bot.username),
         )
-        await _save_sticker_record(context, chat.id, sent, stub.user_id, stub.name, stub.message_id)
+        state["recent"] = (state["recent"] + [chosen["id"]])[-10:]
     except Exception as exc:  # noqa: BLE001
-        logger.debug("Publicación automática de sticker omitida: %s", exc)
+        logger.debug("Sticker automático omitido: %s", exc)
+
 
 # --------------------------------------------------------------------- #
 # Fuentes — primero se busca la que viaja EMPAQUETADA con el bot en
@@ -914,6 +984,14 @@ def _build_attachment(message: Message) -> Optional[_Attachment]:
     return None
 
 
+def _media_label(message: Message) -> str:
+    """Igual que describe_media, pero sin el emoji de cámara en las fotos
+    (en el sticker solo debe leerse "Foto", junto a la miniatura)."""
+    if message.photo and not (message.text or message.caption):
+        return "Foto"
+    return describe_media(message)
+
+
 def _human_size(n: int) -> str:
     n = float(n)
     for unit in ("B", "KB", "MB", "GB"):
@@ -1023,7 +1101,7 @@ async def _row_from_message(
     raw_text = (message.text or message.caption or "")
     entities = message.entities or message.caption_entities or []
 
-    text = _sanitize_text(raw_text) or _sanitize_text(describe_media(message))
+    text = _sanitize_text(raw_text) or _sanitize_text(_media_label(message))
     spans = _custom_emoji_spans(raw_text, entities) if raw_text else []
     if spans:
         spans = _realign_spans(raw_text, text, spans)
@@ -1439,6 +1517,8 @@ async def q_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if count > 0:
         for stub in get_previous(chat.id, target.message_id, count):
             text = (stub.text or "").strip()
+            if text == "📷 Foto":  # sin emoji de cámara: solo "Foto"
+                text = "Foto"
             if text:
                 r = _Row(name=_sanitize_text(stub.name) or "Usuario", text=_sanitize_text(text), seed=stub.user_id)
                 if stub.user_id:
@@ -1475,9 +1555,19 @@ async def q_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await message.reply_photo(buf, reply_to_message_id=target.message_id)
         else:
             sent = await message.reply_sticker(buf, reply_to_message_id=target.message_id)
-            await _save_sticker_record(context, chat.id, sent,
-                                       target.from_user.id if target.from_user else None,
-                                       main_row.name, target.message_id)
+            people, seen = [], set()
+            for r in rows:  # en orden de aparición, sin repetir
+                if r.seed in seen:
+                    continue
+                seen.add(r.seed)
+                people.append({"id": r.seed, "name": r.name})
+            await _save_sticker_record(
+                context, chat.id, sent,
+                target.from_user.id if target.from_user else None,
+                main_row.name, target.message_id,
+                quoted_by=(message.from_user.id, message.from_user.full_name) if message.from_user else None,
+                participants=people,
+            )
     except TelegramError as exc:
         logger.warning("Error enviando la cita: %s", exc)
         await message.reply_text(error(f"No pude enviar la cita: {exc}"))

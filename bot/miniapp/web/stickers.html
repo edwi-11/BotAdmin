@@ -1,40 +1,184 @@
 <!doctype html>
 <html lang="es">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="/theme.js"></script>
 <title>CEO · Stickers</title>
 <style>
-:root{color-scheme:light;--bg:#F3F6FD;--card:#ffffff;--ink:#111B35;--muted:#6B7794;--accent:#7624DB;--line:#E4E9F5;--thumb:#EEF2FC}
-html[data-theme="dark"]{color-scheme:dark;--bg:#11111b;--card:#211d30;--ink:#ffffff;--muted:#aaa4bc;--accent:#a77bff;--line:#383149;--thumb:#171522}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;padding:18px}
-h1{font-size:23px;margin:6px 0 4px}.sub{color:var(--muted);margin:0 0 20px;font-size:13px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:10px;min-width:0}
-.card img{width:100%;aspect-ratio:1;object-fit:contain;background:var(--thumb);border-radius:12px}
-.name{font-weight:650;margin:9px 2px 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.meta{color:var(--muted);font-size:13px;margin:0 2px}.votes{display:flex;gap:12px;margin:9px 2px 2px;font-size:14px}
-#status{color:var(--muted);padding:20px 2px}.empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:30px}
+:root{color-scheme:light;--bg:#F3F6FD;--card:#fff;--card2:#EEF1FB;--ink:#111B35;--muted:#6B7794;--line:#E4E9F5;--chip:#E6EAF8;--link:#5b3fd6;--on:#7624DB;--cta:#7624DB;--ctaink:#fff;--sh:0 6px 20px rgba(36,88,216,.10)}
+html[data-theme="dark"]{color-scheme:dark;--bg:#100E19;--card:#1b1830;--card2:#262240;--ink:#F1EFFA;--muted:#a39fba;--line:#2d2947;--chip:#221f38;--link:#b4a6ff;--on:#b4a6ff;--cta:#efecff;--ctaink:#17142a;--sh:0 6px 20px rgba(0,0,0,.35)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+#app{max-width:560px;margin:0 auto;padding:calc(14px + env(safe-area-inset-top,0px)) 16px calc(96px + env(safe-area-inset-bottom,0px))}
+button{font:inherit;color:inherit;border:0;cursor:pointer}
+svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.top{display:flex;align-items:center;gap:10px;min-height:44px;padding-right:50px}
+.top .gname{font-size:19px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.top .rank{color:var(--muted);font-weight:800;font-size:15px;flex:none}
+.av{display:inline-grid;place-items:center;border-radius:50%;overflow:hidden;color:#fff;font-weight:800;flex:none;background:#7624DB}
+.av img{width:100%;height:100%;object-fit:cover}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 14px}
+.chip{background:var(--chip);color:var(--ink);border-radius:99px;padding:9px 16px;font-size:14px;font-weight:600;border:0}
+.chip.act{background:var(--on);color:#fff}
+html[data-theme="dark"] .chip.act{color:#17142a}
+.stage{background:var(--card);border-radius:28px;padding:18px;display:grid;place-items:center;min-height:150px;box-shadow:var(--sh)}
+.stage img{max-width:100%;max-height:60vh;object-fit:contain;display:block}
+.votes{display:flex;gap:10px;margin:14px 0}
+.vote{display:flex;align-items:center;gap:8px;background:var(--chip);border-radius:99px;padding:11px 20px;font-weight:800;font-size:17px;transition:transform .12s}
+.vote:active{transform:scale(.94)}.vote.on{background:var(--on);color:#fff}
+html[data-theme="dark"] .vote.on{color:#17142a}
+.acts{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.acts button{background:var(--card);border-radius:20px;padding:16px 6px 13px;display:flex;flex-direction:column;align-items:center;gap:8px;font-weight:700;font-size:14px;box-shadow:var(--sh)}
+.acts button:active{transform:scale(.97)}
+.info{background:var(--card);border-radius:22px;padding:6px 18px;margin:14px 0 6px;box-shadow:var(--sh)}
+.irow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 0;border-bottom:1px solid var(--line)}
+.irow:last-child{border:0}.irow .k{color:var(--muted);font-size:15px;flex:none}
+.irow .v{display:flex;align-items:center;gap:10px;font-weight:700;min-width:0;justify-content:flex-end;flex-wrap:wrap}
+.pp{display:flex;align-items:center;gap:6px;min-width:0}.pp span.n{max-width:110px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plus{color:var(--muted);font-weight:700}
+.sech{display:flex;align-items:center;justify-content:space-between;margin:24px 2px 10px}
+.sech h2{margin:0;font-size:18px;font-weight:800}.sech a{color:var(--link);font-weight:700;font-size:14px;cursor:pointer}
+.car{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;margin:0 -16px;padding:2px 16px 8px;scrollbar-width:none}
+.car::-webkit-scrollbar{display:none}
+.mc{flex:0 0 62%;max-width:260px;scroll-snap-align:start;background:var(--card);border-radius:24px;padding:12px;box-shadow:var(--sh);cursor:pointer}
+.mimg,.lc .mimg{background:var(--card2);border-radius:16px;height:150px;display:grid;place-items:center;overflow:hidden}
+.mimg img{max-width:100%;max-height:100%;object-fit:contain}
+.mrow{display:flex;justify-content:space-between;gap:8px;margin:11px 4px 3px;align-items:baseline}
+.mname{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.mnum{color:var(--muted);font-size:13px;flex:none}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.lc{background:var(--card);border-radius:22px;padding:10px;box-shadow:var(--sh);cursor:pointer;min-width:0}
+.lc:active,.mc:active{transform:scale(.98)}
+.more{display:block;margin:16px auto 0;background:var(--chip);border-radius:99px;padding:12px 26px;font-weight:700}
+.msg{text-align:center;color:var(--muted);padding:60px 10px}
+.spin{width:34px;height:34px;border:4px solid var(--line);border-top-color:var(--on);border-radius:50%;animation:sp .8s linear infinite;margin:0 auto 12px}@keyframes sp{to{transform:rotate(360deg)}}
+.bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;align-items:center;justify-content:center;padding:10px 16px calc(12px + env(safe-area-inset-bottom,0px));background:linear-gradient(to top,var(--bg) 70%,transparent);z-index:30}
+.bar .bsend{flex:1;background:none;font-weight:800;font-size:16px;padding:16px 8px;max-width:180px}
+.bar .cta{flex:1.5;background:var(--cta);color:var(--ctaink);border-radius:20px;padding:16px 8px;font-weight:800;font-size:16px;max-width:280px;box-shadow:var(--sh)}
+#toast{position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom,0px));transform:translate(-50%,30px);opacity:0;background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:14px;font-size:14px;font-weight:600;z-index:60;transition:.25s;max-width:88%;text-align:center;pointer-events:none}
+#toast.show{transform:translate(-50%,0);opacity:1}#toast.err{background:#e5484d;color:#fff}
 #themeBtn{position:fixed;right:14px;top:calc(14px + env(safe-area-inset-top,0px));width:40px;height:40px;border-radius:13px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:19px;cursor:pointer;z-index:40;display:grid;place-items:center;box-shadow:0 4px 12px rgba(0,0,0,.15)}
-h1{padding-right:50px}
 </style></head>
 <body>
-<h1>✨ Stickers de CEO</h1><p class="sub">Los más votados de este grupo</p>
-<div id="status">Cargando stickers…</div><div id="grid" class="grid"></div>
+<div id="app"><div class="msg"><div class="spin"></div>Cargando…</div></div>
+<div id="toast"></div>
 <script>
-(()=>{const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
-const params=new URLSearchParams(location.search),gid=params.get('gid');
-const status=document.getElementById('status'),grid=document.getElementById('grid');
-if(!gid){status.textContent='No se indicó el grupo.';return}
-const headers={'X-Telegram-Init-Data':tg?.initData||''};
-fetch('/api/stickers/'+encodeURIComponent(gid),{headers}).then(async r=>{if(!r.ok)throw new Error((await r.json()).error||'No se pudo cargar');return r.json()})
-.then(data=>{status.remove();if(!data.stickers.length){grid.innerHTML='<div class="empty">Todavía no hay stickers publicados.</div>';return}
-for(const s of data.stickers){const el=document.createElement('article');el.className='card';
-const img=document.createElement('img');img.src='/api/sticker-file/'+s.id+'?initData='+encodeURIComponent(tg?.initData||'');img.alt='Sticker';
-const name=document.createElement('div');name.className='name';name.textContent=s.author_name||'Usuario';
-const meta=document.createElement('p');meta.className='meta';meta.textContent=new Date(s.created_at*1000).toLocaleDateString();
-const votes=document.createElement('div');votes.className='votes';votes.textContent='👍 '+s.likes+'　👎 '+s.dislikes;
-el.append(img,name,meta,votes);grid.append(el)}
-}).catch(e=>{status.textContent=e.message});
+(()=>{
+const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
+const INIT=tg?.initData||'';
+const P=new URLSearchParams(location.search),GID=P.get('gid'),SID0=P.get('sid');
+const app=document.getElementById('app'),toastEl=document.getElementById('toast');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const withAuth=u=>u+(u.includes('?')?'&':'?')+'initData='+encodeURIComponent(INIT);
+const sc=n=>(n>=0?'+':'')+n;
+const fmtDate=ts=>new Date(ts*1000).toLocaleDateString('es',{day:'numeric',month:'long'});
+const hue=s=>{let h=0;for(const c of String(s))h=(h*31+c.charCodeAt(0))%360;return h};
+const IC={
+up:'<svg viewBox="0 0 24 24"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>',
+down:'<svg viewBox="0 0 24 24"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg>',
+send:'<svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>',
+story:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" stroke-dasharray="3 3.4"/><path d="M12 8v8M8 12h8"/></svg>',
+save:'<svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>'};
+let toastT;
+function toast(m,err){toastEl.textContent=m;toastEl.className='show'+(err?' err':'');clearTimeout(toastT);toastT=setTimeout(()=>toastEl.className='',2600)}
+async function api(path,body){
+  const r=await fetch(path,{method:body?'POST':'GET',headers:{'X-Telegram-Init-Data':INIT,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Error '+r.status);return j}
+function avatar(url,name,size){
+  const el=document.createElement('span');el.className='av';
+  el.style.cssText=`width:${size}px;height:${size}px;font-size:${Math.round(size*.45)}px;background:hsl(${hue(name)} 55% 50%)`;
+  el.textContent=((name||'?').trim().charAt(0)||'?').toUpperCase();
+  if(url){const im=new Image();im.alt='';im.onload=()=>{el.textContent='';el.style.background='none';el.append(im)};im.src=withAuth(url)}
+  return el}
+function hydrate(root){root.querySelectorAll('[data-av]').forEach(n=>{n.replaceWith(avatar(n.dataset.url,n.dataset.name,+n.dataset.av))})}
+const av=(url,name,size)=>`<i data-av="${size}" data-url="${esc(url||'')}" data-name="${esc(name)}"></i>`;
+const stickerImg=id=>withAuth('/api/sticker-file/'+id);
+const card=(s,cls)=>`<article class="${cls}" data-sid="${s.id}"><div class="mimg"><img loading="lazy" alt="" src="${stickerImg(s.id)}"></div><div class="mrow"><span class="mname">${esc(s.author_name||'Usuario')}</span><span class="mnum">№${s.num} · ${sc(s.score)}</span></div></article>`;
+const ugrp=(gid)=>`/api/stickers/${gid}/avatar`;
+const uusr=(gid,uid)=>uid==null?'':`/api/stickers/${gid}/user/${uid}/avatar`;
+
+/* ---------- navegación ---------- */
+const stack=[];let cur=null;
+function updateBack(){if(!tg)return;(stack.length||cur.t==='detail')?tg.BackButton.show():tg.BackButton.hide()}
+function go(v){stack.push(cur);cur=v;draw()}
+function back(){
+  if(stack.length){cur=stack.pop()}
+  else if(cur.t==='detail'&&GID){cur={t:'list',gid:GID,sort:'top',author:null}}
+  else{tg?.close();return}
+  draw()}
+tg?.BackButton.onClick(back);
+function draw(){window.scrollTo(0,0);updateBack();cur.t==='list'?renderList(cur):renderDetail(cur)}
+const loading=()=>{app.innerHTML='<div class="msg"><div class="spin"></div>Cargando…</div>'};
+const fail=e=>{app.innerHTML=`<div class="msg">😕<br>${esc(e.message||e)}</div>`;document.querySelector('.bar')?.remove()};
+
+/* ---------- lista ("Todas las citas") ---------- */
+async function renderList(v){
+  loading();document.querySelector('.bar')?.remove();
+  let items=[],total=0,more=false,group=null,authorName=v.authorName||null;
+  const q=async off=>{const r=await api(`/api/stickers/${v.gid}?sort=${v.sort}&limit=30&offset=${off}`+(v.author?`&author=${v.author}`:''));
+    items=items.concat(r.stickers);total=r.total;more=r.has_more;group=r.group;authorName=r.author_name||authorName};
+  try{await q(0)}catch(e){return fail(e)}
+  const paint=()=>{
+    app.innerHTML=`<div class="top">${av(ugrp(v.gid),group.title,40)}<span class="gname">${esc(group.title)}</span><span class="rank">${total}</span></div>
+    <div class="chips"><button class="chip ${v.sort==='top'?'act':''}" data-sort="top">Top</button><button class="chip ${v.sort==='new'?'act':''}" data-sort="new">Nuevas</button>${v.author?`<button class="chip act" data-noauthor>${esc(authorName||'Autor')} ✕</button>`:''}</div>
+    ${items.length?`<div class="grid">${items.map(s=>card(s,'lc')).join('')}</div>`:'<div class="msg">Todavía no hay stickers publicados.</div>'}
+    ${more?'<button class="more" id="more">Cargar más</button>':''}`;
+    hydrate(app);
+    app.querySelectorAll('[data-sid]').forEach(e=>e.onclick=()=>go({t:'detail',sid:+e.dataset.sid}));
+    app.querySelectorAll('[data-sort]').forEach(e=>e.onclick=()=>{cur={...v,sort:e.dataset.sort};draw()});
+    const na=app.querySelector('[data-noauthor]');if(na)na.onclick=()=>{cur={...v,author:null,authorName:null};draw()};
+    const mb=document.getElementById('more');if(mb)mb.onclick=async()=>{mb.disabled=true;try{await q(items.length);paint()}catch(e){toast(e.message,1);mb.disabled=false}};
+  };paint()}
+
+/* ---------- detalle ---------- */
+async function renderDetail(v){
+  loading();document.querySelector('.bar')?.remove();
+  let d;try{d=await api('/api/sticker/'+v.sid)}catch(e){return fail(e)}
+  const gid=d.group_id,n=d.people.length||1;
+  const first=d.people.slice(0,2),rest=d.people.length-first.length;
+  app.innerHTML=`
+  <div class="top">${av(ugrp(gid),d.group_title,42)}<span class="gname">${esc(d.group_title)}</span><span class="rank">#${d.rank}</span></div>
+  <div class="chips"><span class="chip">${n>1?'diálogo':'cita'} · ${n} ${n===1?'persona':'personas'}</span><span class="chip">${esc(fmtDate(d.created_at))}</span></div>
+  <div class="stage"><img alt="Sticker" src="${stickerImg(d.id)}"></div>
+  <div class="votes"><button class="vote ${d.my_vote===1?'on':''}" data-v="1">${IC.up}<b id="lk">${d.likes}</b></button><button class="vote ${d.my_vote===-1?'on':''}" data-v="-1">${IC.down}<b id="dk">${d.dislikes}</b></button></div>
+  <div class="acts"><button data-act="send">${IC.send}<span>Enviar</span></button><button data-act="story">${IC.story}<span>A historia</span></button><button data-act="save">${IC.save}<span>Guardar</span></button></div>
+  <div class="info">
+    <div class="irow"><span class="k">Quién lo dijo</span><span class="v">${first.map(p=>`<span class="pp">${av(uusr(gid,p.id),p.name,26)}<span class="n">${esc(p.name)}</span></span>`).join('')}${rest>0?`<span class="plus">+${rest}</span>`:''}</span></div>
+    <div class="irow"><span class="k">Citado por</span><span class="v">${d.quoted_by?`<span class="pp">${av(uusr(gid,d.quoted_by.id),d.quoted_by.name,26)}<span class="n">${esc(d.quoted_by.name)}</span></span>`:'<span class="plus">—</span>'}</span></div>
+  </div>
+  ${d.more_author.length?`<div class="sech"><h2>Más de este autor</h2><a data-all="author">Todas las citas</a></div><div class="car">${d.more_author.map(s=>card(s,'mc')).join('')}</div>`:''}
+  ${d.more_group.length?`<div class="sech"><h2>Más de este grupo</h2><a data-all="group">Todas las citas</a></div><div class="car">${d.more_group.map(s=>card(s,'mc')).join('')}</div>`:''}`;
+  const bar=document.createElement('div');bar.className='bar';
+  bar.innerHTML='<button class="bsend" data-act="send">Enviar</button><button class="cta" data-act="show">Mostrar en grupo</button>';
+  document.body.append(bar);
+  hydrate(app);
+  app.querySelectorAll('[data-sid]').forEach(e=>e.onclick=()=>go({t:'detail',sid:+e.dataset.sid}));
+  app.querySelectorAll('[data-all]').forEach(e=>e.onclick=()=>go(e.dataset.all==='author'?{t:'list',gid,sort:'top',author:d.author_id,authorName:d.author_name}:{t:'list',gid,sort:'top',author:null}));
+  /* votos: tocar de nuevo quita el voto */
+  app.querySelectorAll('.vote').forEach(b=>b.onclick=async()=>{
+    b.disabled=true;
+    try{const r=await api(`/api/sticker/${d.id}/vote`,{vote:+b.dataset.v});
+      document.getElementById('lk').textContent=r.likes;document.getElementById('dk').textContent=r.dislikes;
+      app.querySelectorAll('.vote').forEach(x=>x.classList.toggle('on',+x.dataset.v===r.my_vote));
+      tg?.HapticFeedback?.impactOccurred('light')}
+    catch(e){toast(e.message,1)}b.disabled=false});
+  const act={
+    async send(){try{await api(`/api/sticker/${d.id}/send`,{});toast('Enviado a tu chat con el bot ✅')}catch(e){toast(e.message,1)}},
+    story(){
+      if(!d.story_url)return toast('Falta la URL pública (MINIAPP_URL) en el servidor.',1);
+      try{tg.shareToStory(d.story_url,{text:`${d.author_name} · ${d.group_title}`})}catch(e){toast('Tu Telegram no permite compartir a historias.',1)}},
+    save(){
+      if(!d.save_url)return toast('Falta la URL pública (MINIAPP_URL) en el servidor.',1);
+      try{tg.downloadFile({url:d.save_url,file_name:`cita-${d.num}.png`})}
+      catch(e){try{tg.openLink(d.save_url)}catch(_){window.open(d.save_url,'_blank')}}},
+    show(){
+      if(!d.group_link)return toast('Este grupo no tiene enlace a mensajes.',1);
+      try{tg.openTelegramLink(d.group_link)}catch(e){window.open(d.group_link,'_blank')}}};
+  document.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>act[b.dataset.act]())}
+
+/* ---------- inicio ---------- */
+if(!GID&&!SID0){app.innerHTML='<div class="msg">No se indicó el grupo.</div>'}
+else{cur=SID0?{t:'detail',sid:+SID0}:{t:'list',gid:GID,sort:'top',author:null};draw()}
 })();
 </script></body></html>
