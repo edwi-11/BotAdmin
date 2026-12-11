@@ -79,7 +79,7 @@ from pathlib import Path
 from typing import Optional
 
 from fontTools.ttLib import TTFont
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 from telegram import (ChatMemberAdministrator, ChatMemberOwner, InlineKeyboardButton,
                       InlineKeyboardMarkup, Message, MessageEntity, Update)
 from telegram.error import TelegramError
@@ -1173,7 +1173,7 @@ async def _preview_for(bot, parent: Optional[Message]) -> Optional[_ReplyPreview
     return _ReplyPreview(name=prow.name, text=text, seed=prow.seed, media=media)
 
 
-async def _render_rows(bot, rows: list[_Row], bg, as_image: bool) -> io.BytesIO:
+async def _render_rows(bot, rows: list[_Row], bg, as_image: bool, photo_only: bool = False) -> io.BytesIO:
     """Descarga emojis unicode necesarios y dibuja las tarjetas (hilo aparte)."""
     texts = [t for r in rows for t in (r.name, r.text, r.title or "", r.reply_preview.name if r.reply_preview else "", r.reply_preview.text if r.reply_preview else "")]
     clusters = _collect_emoji_clusters(*texts)
@@ -1184,7 +1184,10 @@ async def _render_rows(bot, rows: list[_Row], bg, as_image: bool) -> io.BytesIO:
         unicode_images = {}
 
     def _sync() -> io.BytesIO:
-        card = _render_quote_card(rows, bg, rounded=not as_image, unicode_images=unicode_images)
+        if photo_only:
+            card = _render_photo_card(rows[-1], bg, rounded=not as_image, unicode_images=unicode_images)
+        else:
+            card = _render_quote_card(rows, bg, rounded=not as_image, unicode_images=unicode_images)
         return _to_bytes(card, as_webp=not as_image)
 
     return await asyncio.to_thread(_sync)
@@ -1467,7 +1470,11 @@ def _render_quote_card(
                 sl = _wrap_and_truncate(pd, att.subtitle, fonts["small"], m["w"] - 70, 1)
                 draw.text((tx + 60, ty + 35), sl[0], font=fonts["small"], fill=muted)
 
-    # recorte al contenido
+    return _finish_card(img, rounded)
+
+
+def _finish_card(img: Image.Image, rounded: bool) -> Image.Image:
+    """Recorta al contenido y deja el sticker (512 px) o la imagen con fondo."""
     alpha = img.getchannel("A").point(lambda v: 255 if v > 20 else 0)
     l, t, r, b = alpha.getbbox() or (0, 0, *img.size)
     img = img.crop((max(0, l - 4), max(0, t - 4), min(img.width, r + 4), min(img.height, b + 4)))
@@ -1483,6 +1490,102 @@ def _render_quote_card(
         canvas.alpha_composite(img, (24, 24))
         img = canvas
     return img
+
+
+# --------------------------------------------------------------------- #
+# /q sobre una FOTO SIN TEXTO: sin burbuja. Solo la foto de perfil, la foto
+# citada y una pestaña unida arriba de la foto con el nombre, el emoji de
+# estado (premium) y el título (owner/admin/personalizado).
+# Si la foto trae texto (pie de foto) se usa la burbuja normal.
+# --------------------------------------------------------------------- #
+_PH_MAX_W = _CANVAS_W - _OUT - _BUB_X      # ancho máximo de la foto
+_PH_MAX_H = 480
+_PH_MIN_W = 230                            # fotos muy angostas se amplían para que quepa la pestaña
+_PH_R = 24
+_PH_TAB_H = 54
+
+
+def _is_photo_only(message: Message, row: "_Row", count: int, reply_mode: bool) -> bool:
+    """Foto (sin pie de foto ni texto), sin contexto extra ni /q r."""
+    return bool(
+        message.photo
+        and not (message.text or message.caption or "").strip()
+        and row.media is not None and row.media.kind == "photo"
+        and count == 0 and not reply_mode
+    )
+
+
+def _render_photo_card(
+    row: _Row,
+    bg: Optional[tuple[int, int, int]],
+    rounded: bool,
+    unicode_images: Optional[dict[str, Optional[Image.Image]]] = None,
+) -> Image.Image:
+    unicode_images = unicode_images or {}
+    if bg is None:
+        top, bot = _BUB_TOP, _BUB_BOTTOM
+    else:
+        top, bot = bg, tuple(int(c * 0.72) for c in bg)
+
+    fonts = {
+        "name": _load_font(_BOLD_FONT_PATHS, _NAME_SIZE),
+        "title": _load_font(_BOLD_FONT_PATHS, _TITLE_SIZE),
+    }
+    emoji_font = _load_color_emoji_font()
+    pd = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+
+    photo = fit_within(row.media.image.convert("RGBA"), _PH_MAX_W, _PH_MAX_H)
+    up = min(_PH_MIN_W / photo.width, _PH_MAX_H / photo.height)
+    if up > 1.0:
+        photo = photo.resize((max(1, round(photo.width * up)), max(1, round(photo.height * up))), Image.LANCZOS)
+    pw, ph = photo.size
+    tab_h = _PH_TAB_H
+
+    # --- pestaña: nombre + emoji de estado + título ---
+    pad = 16
+    status = (_NAME_SIZE + 6) if row.status_emoji is not None else 0
+    title_txt, pill_w = "", 0
+    if row.title:
+        title_txt = _wrap_and_truncate(pd, row.title, fonts["title"], 150, 1)[0]
+        pill_w = int(_tlen(pd, title_txt, font=fonts["title"])) + 20
+    name_avail = max(40, pw - pad * 2 - status - (pill_w + 12 if pill_w else 0))
+    nm = _wrap_and_truncate(pd, row.name, fonts["name"], name_avail + 3, 1)[0]
+
+    block = Image.new("RGBA", (pw, tab_h + ph), (0, 0, 0, 0))
+    block.alpha_composite(_gradient((pw, tab_h), top, bot), (0, 0))
+    block.alpha_composite(photo, (0, tab_h))
+
+    accent = _row_accent(row.seed, top)
+    draw = ImageDraw.Draw(block)
+    ty = (tab_h - _NAME_SIZE) // 2 - 3
+    wdt = _draw_rich_text(draw, (pad, ty), nm, 0, fonts["name"], emoji_font, accent, [], {}, unicode_images, block)
+    if row.status_emoji is not None:
+        st = row.status_emoji.convert("RGBA").resize((_NAME_SIZE, _NAME_SIZE), Image.LANCZOS)
+        block.alpha_composite(st, (int(pad + wdt + 6), ty + 1))
+    if pill_w:
+        px1 = pw - pad
+        px0 = px1 - pill_w
+        _blend_rrect(block, (px0, ty + 1, px1, ty + 27), 13, (255, 255, 255, 36))
+        draw = ImageDraw.Draw(block)
+        pcol = _TITLE_COLORS.get((row.title or "").lower(), (216, 202, 242))
+        _draw_rich_text(draw, (px0 + 10, ty + 4), title_txt, 0, fonts["title"], emoji_font, pcol, [], {}, unicode_images, block)
+
+    # una sola forma redondeada (pestaña + foto)
+    mask = Image.new("L", block.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, block.width - 1, block.height - 1), radius=_PH_R, fill=255)
+    block.putalpha(ImageChops.multiply(block.getchannel("A"), mask))
+
+    # --- lienzo: foto de perfil a la izquierda, abajo ---
+    bx, by = _BUB_X, _OUT
+    total_h = by + block.height + _OUT
+    img = Image.new("RGBA", (_CANVAS_W, total_h), (0, 0, 0, 0))
+    sh = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle((bx, by + 5, bx + pw, by + block.height + 5), radius=_PH_R, fill=(8, 6, 30, 140))
+    img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(7)))
+    img.alpha_composite(block, (bx, by))
+    tile = _avatar_tile(row.avatar, row.name, row.seed, _AVATAR)
+    img.alpha_composite(tile, (_OUT, by + block.height - _AVATAR))
+    return _finish_card(img, rounded)
 
 
 def _to_bytes(img: Image.Image, as_webp: bool) -> io.BytesIO:
@@ -1557,7 +1660,8 @@ async def q_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     rows.append(main_row)
 
     try:
-        buf = await _render_rows(bot, rows, bg, as_image)
+        photo_only = len(rows) == 1 and _is_photo_only(target, main_row, count, reply_mode)
+        buf = await _render_rows(bot, rows, bg, as_image, photo_only=photo_only)
     except Exception as exc:  # noqa: BLE001
         logger.exception("Error generando la tarjeta de cita: %s", exc)
         await message.reply_text(error("No pude generar la cita, intenta de nuevo."))
