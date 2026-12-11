@@ -93,7 +93,7 @@ async def _activate_afk(update: Update, context: ContextTypes.DEFAULT_TYPE, reas
         f"💤 *{mention(user.id, user.first_name)} ahora está ausente \\(AFK\\)*\n"
         f"📝 Motivo: {reason_display}"
     )
-    await reply_table(update, context, "💤 Usuario ausente (AFK)", [
+    await reply_table(update, context, "💤 Ahora está AFK", [
         ("👤 Usuario", user_link(user.id, user.first_name)),
         ("📝 Motivo", h(reason or "No especificado")),
     ], text)
@@ -290,4 +290,4 @@ async def track_and_check_afk(update: Update, context: ContextTypes.DEFAULT_TYPE
                 checked.add(target_id)
 
     for rows, fallback in notices:
-        await reply_table(update, context, "💤 Usuario ausente (AFK)", rows, fallback)
+        await reply_table(update, context, "💤 Está AFK", rows, fallback)
