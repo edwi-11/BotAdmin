@@ -139,16 +139,29 @@ async def _save_sticker_record(context, group_id: int, sent_message, author_id, 
     if db is None:
         return None
     qb_id, qb_name = (quoted_by or (None, None))
-    cur = await db.conn.execute(
-        "INSERT INTO quote_stickers(group_id,message_id,file_id,author_id,author_name,source_message_id,created_at,"
-        "quoted_by_id,quoted_by_name,participants) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (group_id, sent_message.message_id, sticker.file_id, author_id, author_name,
-         source_message_id, int(time.time()), qb_id, qb_name,
-         json.dumps(participants, ensure_ascii=False) if participants else None),
-    )
+    try:
+        cur = await db.conn.execute(
+            "INSERT INTO quote_stickers(group_id,message_id,file_id,author_id,author_name,source_message_id,created_at,"
+            "quoted_by_id,quoted_by_name,participants) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (group_id, sent_message.message_id, sticker.file_id, author_id, author_name,
+             source_message_id, int(time.time()), qb_id, qb_name,
+             json.dumps(participants, ensure_ascii=False) if participants else None),
+        )
+    except Exception:  # noqa: BLE001  (base de datos sin las columnas nuevas: guarda igual)
+        logger.warning("quote_stickers sin columnas nuevas; guardando en formato básico")
+        cur = await db.conn.execute(
+            "INSERT INTO quote_stickers(group_id,message_id,file_id,author_id,author_name,source_message_id,created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (group_id, sent_message.message_id, sticker.file_id, author_id, author_name,
+             source_message_id, int(time.time())),
+        )
     await db.conn.commit()
     sid = cur.lastrowid
-    await sent_message.edit_reply_markup(reply_markup=_sticker_keyboard(sid, 0, 0, group_id, context.bot.username))
+    try:
+        await sent_message.edit_reply_markup(
+            reply_markup=_sticker_keyboard(sid, 0, 0, group_id, context.bot.username))
+    except TelegramError as exc:
+        logger.warning("No pude poner los botones al sticker: %s", exc)
     return sid
 
 

@@ -672,6 +672,12 @@ CREATE TABLE IF NOT EXISTS quote_sticker_votes (
 # Se agregan en caliente con ALTER TABLE para no romper bases de datos
 # ya existentes que fueron creadas antes de que estas columnas existieran.
 _MIGRATIONS: dict[str, list[tuple[str, str]]] = {
+    # --- Stickers sociales: quién citó y quiénes aparecen en el diálogo (Mini App) ---
+    "quote_stickers": [
+        ("quoted_by_id", "INTEGER"),
+        ("quoted_by_name", "TEXT"),
+        ("participants", "TEXT"),
+    ],
     # --- Publicidad por suscripción (ads_store.py): el motor recurrente se reutiliza,
     # solo se enlaza cada fila con su dueño/suscripción/campaña/vencimiento. ---
     "recurring_messages": [
