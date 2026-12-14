@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import os
+import shlex
 import shutil
 import tempfile
 import time
@@ -38,6 +40,27 @@ MAX_SOURCE_BYTES = 150 * 1024 * 1024
 DOWNLOAD_TIMEOUT = 180
 BAR_SLOTS = 15
 MAX_RECONNECTS = 2
+
+# Cadena de filtros de ffmpeg aplicada en vivo al audio que se transmite al VC:
+#   highpass   → quita rumble sub-grave que no se oye y le quita "espacio" al resto
+#   equalizer  → -2 dB en 250 Hz (menos "boxy/enlodado") y +2 dB en 4 kHz (más presencia/claridad)
+#   acompressor→ parejo el volumen (el VC comprime la música; así no se pierden los pasajes suaves)
+#   alimiter   → tope en 0.97 para evitar distorsión/clipping al subir el nivel
+# Se puede cambiar sin tocar código con VC_AUDIO_FILTER en .env ("off" la desactiva).
+AUDIO_FILTER = (
+    "highpass=f=30,"
+    "equalizer=f=250:t=q:w=1:g=-2,"
+    "equalizer=f=4000:t=q:w=1:g=2,"
+    "acompressor=threshold=0.125:ratio=2.5:attack=15:release=200:makeup=2,"
+    "alimiter=limit=0.97"
+)
+
+
+def _audio_filter() -> str:
+    raw = os.getenv("VC_AUDIO_FILTER", "").strip()
+    if raw.lower() in ("off", "0", "false", "no", "none"):
+        return ""
+    return raw or AUDIO_FILTER
 
 
 class VoiceError(Exception):
@@ -344,7 +367,14 @@ class VoiceMusic:
         from pytgcalls.exceptions import NoActiveGroupCall
         from pytgcalls.types import AudioQuality, MediaStream
 
-        extra = {"ffmpeg_parameters": f"-ss {seek}"} if seek > 0 else {}
+        parts: list[str] = []
+        if seek > 0:
+            parts.append(f"-ss {int(seek)}")  # base/start → antes de -i
+        flt = _audio_filter()
+        if flt:
+            # py-tgcalls: "--audio ---mid" coloca los flags DESPUÉS de -i (los filtros -af lo exigen)
+            parts.append(f"--audio ---mid -af {shlex.quote(flt)}")
+        extra = {"ffmpeg_parameters": " ".join(parts)} if parts else {}
         stream = MediaStream(str(path), AudioQuality.HIGH, video_flags=MediaStream.Flags.IGNORE, **extra)
         try:
             await self.calls.play(p.chat_id, stream)
