@@ -36,6 +36,7 @@ class AppContext:
         self.giphy = Giphy(self.http, cfg.giphy_api_key)
         self.youtube = YouTube(cfg.yt_search_results)
         self.audio = AudioService(cfg, self.db)
+        self.audio.cleanup_tmp()  # nada de descargas viejas ocupando disco
         self._last_cmd: dict[int, float] = {}
 
     async def close(self) -> None:

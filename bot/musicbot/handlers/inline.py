@@ -6,7 +6,8 @@ import logging
 from pathlib import Path
 
 from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResultArticle,
-                      InputMediaAudio, InputTextMessageContent, Update)
+                      InlineQueryResultCachedAudio, InputMediaAudio, InputTextMessageContent,
+                      LinkPreviewOptions, Update)
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import ContextTypes
@@ -20,11 +21,15 @@ log = logging.getLogger(__name__)
 MIN_QUERY = 2
 
 
+CACHED_PREFIX = "c:"  # id de resultado cuyo audio ya existe (se envía directo, sin placeholder)
+
+
 def _text_for(hit: VideoHit, downloading: bool) -> str:
-    base = f"🎵 <b>{esc(hit.title)}</b>\n📺 {esc(hit.channel)} · ⏱ {fmt_time(hit.duration)}\n"
     if downloading:
-        return base + f"⏳ Preparando el audio…\n{link('Ver en YouTube', hit.url)}"
-    return base + link("▶️ Abrir en YouTube", hit.url)
+        # Placeholder mínimo: sin enlace (no genera vista previa de YouTube) y se convierte en el audio.
+        return "⏳ Preparando…"
+    return f"🎵 <b>{esc(hit.title)}</b>\n📺 {esc(hit.channel)} · ⏱ {fmt_time(hit.duration)}\n" \
+           + link("▶️ Abrir en YouTube", hit.url)
 
 
 def _article(hit: VideoHit, downloading: bool) -> InlineQueryResultArticle:
@@ -38,9 +43,16 @@ def _article(hit: VideoHit, downloading: bool) -> InlineQueryResultArticle:
         thumbnail_url=hit.thumbnail,
         thumbnail_width=480, thumbnail_height=360,
         input_message_content=InputTextMessageContent(
-            _text_for(hit, downloading), parse_mode=ParseMode.HTML),
+            _text_for(hit, downloading), parse_mode=ParseMode.HTML,
+            link_preview_options=LinkPreviewOptions(is_disabled=True)),
         reply_markup=markup,
     )
+
+
+def _cached(hit: VideoHit, file_id: str) -> InlineQueryResultCachedAudio:
+    """Canción ya descargada antes: se envía directo como audio «vía @bot» + botón Buscar, al instante."""
+    return InlineQueryResultCachedAudio(
+        id=f"{CACHED_PREFIX}{hit.id}", audio_file_id=file_id, reply_markup=search_button())
 
 
 async def on_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -57,7 +69,10 @@ async def on_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await iq.answer([], cache_time=5)
         return
     downloading = app.audio.is_allowed(iq.from_user.id)
-    results = [_article(h, downloading) for h in hits[:50]]
+    results = []
+    for h in hits[:50]:
+        cached = app.db.get_audio_cache(h.id) if downloading else None
+        results.append(_cached(h, cached["file_id"]) if cached else _article(h, downloading))
     try:
         await iq.answer(results, cache_time=30, is_personal=True)
     except BadRequest as exc:
@@ -72,7 +87,7 @@ async def _edit_text(bot, inline_message_id: str, text: str) -> None:
     try:
         await bot.edit_message_text(text, inline_message_id=inline_message_id,
                                     parse_mode=ParseMode.HTML, reply_markup=None,
-                                    link_preview_options=None)
+                                    link_preview_options=LinkPreviewOptions(is_disabled=True))
     except TelegramError as exc:
         log.warning("No se pudo editar el mensaje inline: %s", exc)
 
@@ -82,6 +97,8 @@ async def on_chosen_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     chosen = update.chosen_inline_result
     app = app_of(context)
     video_id, inline_id, user = chosen.result_id, chosen.inline_message_id, chosen.from_user
+    if video_id.startswith(CACHED_PREFIX):
+        return  # ya se envió como audio directo; no hay nada que descargar ni editar
     log.info("Resultado inline elegido: video=%s user=%s inline_message_id=%s",
              video_id, user.id, "sí" if inline_id else "NO")
     if not inline_id or not VIDEO_ID_RE.match(video_id or ""):
@@ -92,6 +109,8 @@ async def on_chosen_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     bot = context.bot
 
+    temp_copies: list[tuple[int, int]] = []  # copias en el chat del usuario que hay que borrar
+
     async def upload(path: Path, title: str, performer: str, duration: int) -> str:
         """Sube el MP3 al chat de almacenamiento y devuelve su file_id."""
         target = app.cfg.storage_chat_id or user.id
@@ -99,7 +118,7 @@ async def on_chosen_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             with open(path, "rb") as fh:
                 sent = await bot.send_audio(
                     chat_id=target, audio=fh, title=title, performer=performer,
-                    duration=duration, filename=f"{performer} - {title}.mp3"[:100],
+                    duration=duration, filename=(f"{performer} - {title}"[:90] + path.suffix),
                     read_timeout=180, write_timeout=180, connect_timeout=30, disable_notification=True)
         except Forbidden as exc:
             raise AudioError("Abre una conversación privada con el bot, pulsa /start y repite la búsqueda "
@@ -107,16 +126,27 @@ async def on_chosen_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         except TelegramError as exc:
             log.error("Fallo al subir el audio a Telegram: %s", exc)
             raise AudioError("Telegram rechazó la subida del archivo.") from exc
+        if not app.cfg.storage_chat_id:
+            temp_copies.append((target, sent.message_id))  # se borra en cuanto el inline quede editado
         return sent.audio.file_id
+
+    async def drop_temp_copies() -> None:
+        for chat_id, message_id in temp_copies:
+            try:
+                await bot.delete_message(chat_id, message_id)
+            except TelegramError as exc:
+                log.warning("No pude borrar la copia temporal del audio: %s", exc)
 
     log.info("Descargando audio de %s…", video_id)
     try:
         result = await app.audio.get_audio(video_id, upload)
     except AudioError as exc:
+        await drop_temp_copies()
         await _edit_text(bot, inline_id, f"❌ {esc(exc.user_message)}\n{link('Abrir en YouTube', watch_url(video_id))}")
         return
     except Exception:
         log.exception("Error inesperado procesando %s", video_id)
+        await drop_temp_copies()
         await _edit_text(bot, inline_id, f"❌ Ocurrió un error inesperado.\n{link('Abrir en YouTube', watch_url(video_id))}")
         return
 
@@ -127,6 +157,7 @@ async def on_chosen_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await bot.edit_message_media(media=media, inline_message_id=inline_id,
                                          reply_markup=search_button())
             log.info("Audio %s enviado al mensaje inline", video_id)
+            await drop_temp_copies()
             return
         except BadRequest as exc:
             text = str(exc).lower()
@@ -134,12 +165,14 @@ async def on_chosen_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 app.db.delete_audio_cache(video_id)  # file_id caducado: se regenerará
             if attempt == 2:
                 log.error("edit_message_media falló: %s", exc)
+                await drop_temp_copies()
                 await _edit_text(bot, inline_id,
                                  f"❌ No pude adjuntar el audio.\n{link('Abrir en YouTube', watch_url(video_id))}")
                 return
             await asyncio.sleep(1.5)
         except TelegramError as exc:
             log.error("edit_message_media falló: %s", exc)
+            await drop_temp_copies()
             await _edit_text(bot, inline_id,
                              f"❌ No pude adjuntar el audio.\n{link('Abrir en YouTube', watch_url(video_id))}")
             return

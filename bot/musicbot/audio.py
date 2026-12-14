@@ -60,7 +60,13 @@ class AudioService:
         opts: dict[str, Any] = {
             "quiet": True, "no_warnings": True, "noplaylist": True,
             "socket_timeout": 20, "retries": 3, "fragment_retries": 3,
-            "format": "bestaudio/best", "max_filesize": MAX_SOURCE_BYTES,
+            # m4a/aac directo: Telegram lo reproduce igual que un MP3 y NO hace falta convertir con FFmpeg
+            "format": "bestaudio[ext=m4a]/bestaudio/best", "max_filesize": MAX_SOURCE_BYTES,
+            # Descarga por trozos: evita el estrangulamiento de velocidad de YouTube
+            "http_chunk_size": 10 * 1024 * 1024,
+            "concurrent_fragment_downloads": 4,
+            "noprogress": True,
+            "cachedir": False,  # yt-dlp no guarda caché en disco
         }
         if outdir is not None:
             opts["outtmpl"] = str(outdir / "%(id)s.%(ext)s")
@@ -165,20 +171,31 @@ class AudioService:
                 asyncio.to_thread(self._download_sync, video_id, workdir), timeout=900)
             artist, title = split_artist_title(info.get("title") or "", info.get("channel")
                                                or info.get("uploader") or "")
-            dst = workdir / f"{video_id}.mp3"
-            if src.suffix.lower() == ".mp3":
-                dst = src
+            if src.suffix.lower() in (".m4a", ".mp3"):
+                dst = src  # ya es compatible con Telegram: sin conversión (mucho más rápido)
             else:
+                dst = workdir / f"{video_id}.mp3"
                 await self._convert(src, dst, title, artist)
             size = dst.stat().st_size
             if size > self._max_bytes:
                 raise AudioError(
-                    f"El MP3 pesa {size / 1048576:.1f} MB y supera el límite de {self._cfg.audio_max_mb} MB.")
+                    f"El archivo pesa {size / 1048576:.1f} MB y supera el límite de {self._cfg.audio_max_mb} MB.")
             duration = int(info.get("duration") or 0)
-            file_id = await upload(dst, title, artist, duration)
+            try:
+                file_id = await upload(dst, title, artist, duration)
+            finally:
+                # Se borra del VPS JUSTO al terminar de enviarlo (o si falla el envío)
+                shutil.rmtree(workdir, ignore_errors=True)
             self._db.set_audio_cache(video_id, file_id, title, artist, duration, size)
             return AudioResult(video_id, file_id, title, artist, duration)
         except asyncio.TimeoutError as exc:
             raise AudioError("El proceso tardó demasiado y fue cancelado.") from exc
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
+
+    def cleanup_tmp(self) -> None:
+        """Borra restos de descargas interrumpidas (se llama al arrancar el bot)."""
+        tmp = Path(self._cfg.tmp_dir)
+        if tmp.is_dir():
+            for child in tmp.iterdir():
+                shutil.rmtree(child, ignore_errors=True) if child.is_dir() else child.unlink(missing_ok=True)
