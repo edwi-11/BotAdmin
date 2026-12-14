@@ -49,7 +49,7 @@ BOTS = [
     ("cleaner", [sys.executable, "cleaner_bot.py"], ["CLEANER_BOT_TOKEN", "CLEANER_SHARED_SECRET"]),
     ("anunciador", [sys.executable, "broadcast_bot.py"], ["BROADCAST_BOT_TOKEN"]),
     ("publicidad", [sys.executable, "ads_bot.py"], ["ADS_BOT_TOKEN"]),
-    ("musica", [sys.executable, "-m", "musicbot"], ["MUSIC_BOT_TOKEN", "LASTFM_API_KEY", "LASTFM_API_SECRET"]),
+    ("musica", [sys.executable, "-m", "musicbot"], ["MUSIC_BOT_TOKEN"]),
 ]
 # Solo se necesita una de estas por bot si hay alternativas (compatibilidad con el token viejo del musicbot).
 ALIASES = {"MUSIC_BOT_TOKEN": ["TELEGRAM_BOT_TOKEN"]}

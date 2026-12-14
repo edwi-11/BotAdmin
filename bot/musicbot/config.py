@@ -104,13 +104,15 @@ def load_config(env_file: str | None = ".env", env: dict | None = None) -> Confi
         name
         for name, val in (
             ("MUSIC_BOT_TOKEN", token),
-            ("LASTFM_API_KEY", key),
-            ("LASTFM_API_SECRET", secret),
         )
         if not val
     ]
     if missing:
         raise ConfigError("Faltan variables de entorno obligatorias: " + ", ".join(missing))
+
+    # Last.fm es opcional: sin claves el bot arranca y los comandos que lo usan avisan al usuario.
+    if bool(key) != bool(secret):
+        raise ConfigError("LASTFM_API_KEY y LASTFM_API_SECRET deben definirse juntas (o ninguna).")
 
     storage_raw = _get(env, "STORAGE_CHAT_ID")
     try:

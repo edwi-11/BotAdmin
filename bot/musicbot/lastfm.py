@@ -16,6 +16,7 @@ AUTH_URL = "https://www.last.fm/api/auth/"
 PLACEHOLDER_IMAGE_HASH = "2a96cbd8b46e442fc41c2b86b821562f"  # estrella gris «sin imagen»
 IMAGE_PREFERENCE = ("extralarge", "mega", "large", "medium", "small")
 RETRYABLE_CODES = {8, 11, 16, 29}
+NOT_CONFIGURED = -1  # código interno: faltan LASTFM_API_KEY / LASTFM_API_SECRET
 
 
 class LastFmError(Exception):
@@ -26,6 +27,7 @@ class LastFmError(Exception):
 
     def user_message(self) -> str:
         return {
+            NOT_CONFIGURED: "Last.fm aún no está configurado en este bot. Avisa al administrador.",
             6: "No encontré esa cuenta o canción en Last.fm.",
             9: "Tu sesión de Last.fm ya no es válida. Usa /vincular para autorizar de nuevo.",
             14: "Aún no has autorizado el acceso en Last.fm. Abre el enlace, pulsa «Permitir» y vuelve a intentarlo.",
@@ -166,8 +168,15 @@ class LastFm:
         self._key = api_key
         self._secret = api_secret
 
+    @property
+    def configured(self) -> bool:
+        return bool(self._key and self._secret)
+
     async def _call(self, method: str, params: dict[str, Any] | None = None, *,
                     sk: str | None = None, signed: bool = False) -> dict[str, Any]:
+        if not self.configured:
+            raise LastFmError(NOT_CONFIGURED, "Faltan LASTFM_API_KEY / LASTFM_API_SECRET")
+
         import httpx
 
         p: dict[str, Any] = {"method": method, "api_key": self._key}
