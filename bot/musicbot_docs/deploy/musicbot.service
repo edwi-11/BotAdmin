@@ -1,0 +1,22 @@
+[Unit]
+Description=Bot de Telegram CUR/LY + buscador YouTube
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=musicbot
+Group=musicbot
+WorkingDirectory=/opt/musicbot
+EnvironmentFile=/opt/musicbot/.env
+Environment=TMP_DIR=/opt/musicbot/tmp
+ExecStart=/opt/musicbot/venv/bin/python -m musicbot
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/musicbot
+
+[Install]
+WantedBy=multi-user.target

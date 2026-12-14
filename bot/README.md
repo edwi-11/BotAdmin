@@ -334,3 +334,17 @@ bot/
 ## Hospedar el bot gratis (sin dejarlo corriendo en tu computadora)
 
 Ver **[DEPLOYMENT.md](DEPLOYMENT.md)** para una guía paso a paso.
+
+
+## Arrancar todos los bots a la vez
+
+```bash
+python run_all.py
+```
+
+Lanza cada bot en su propio proceso: `main.py` (moderación), `cleaner_bot.py`, `broadcast_bot.py`,
+`ads_bot.py` y el bot de música (`python -m musicbot`, carpeta `musicbot/`). Los que no tienen token
+en el `.env` se omiten con un aviso; si uno se cae se reinicia solo. El bot de música usa
+`MUSIC_BOT_TOKEN`, `LASTFM_API_KEY`, `LASTFM_API_SECRET` y su propia base (`MUSIC_DATABASE_PATH`).
+Su documentación original está en `musicbot_docs/README.md` y sus pruebas en `musicbot_tests/`.
+El antiguo bot de música (CEO Music: `Music.py`, Audius/Jamendo) fue eliminado.
