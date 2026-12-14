@@ -14,7 +14,7 @@ from telegram.ext import ContextTypes
 from ..audio import AudioError
 from ..formatting import esc, fmt_time, link
 from ..youtube import VIDEO_ID_RE, VideoHit, split_artist_title, watch_url
-from .common import app_of
+from .common import app_of, search_button
 
 log = logging.getLogger(__name__)
 MIN_QUERY = 2
@@ -82,9 +82,13 @@ async def on_chosen_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     chosen = update.chosen_inline_result
     app = app_of(context)
     video_id, inline_id, user = chosen.result_id, chosen.inline_message_id, chosen.from_user
+    log.info("Resultado inline elegido: video=%s user=%s inline_message_id=%s",
+             video_id, user.id, "sí" if inline_id else "NO")
     if not inline_id or not VIDEO_ID_RE.match(video_id or ""):
+        log.warning("Sin inline_message_id: el resultado no llevaba teclado; no se puede editar.")
         return  # modo sólo-enlace: no hay nada que procesar
     if not app.audio.is_allowed(user.id):
+        log.info("Usuario %s no autorizado para descargar audio", user.id)
         return
     bot = context.bot
 
@@ -105,6 +109,7 @@ async def on_chosen_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             raise AudioError("Telegram rechazó la subida del archivo.") from exc
         return sent.audio.file_id
 
+    log.info("Descargando audio de %s…", video_id)
     try:
         result = await app.audio.get_audio(video_id, upload)
     except AudioError as exc:
@@ -119,7 +124,9 @@ async def on_chosen_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                             duration=result.duration or None)
     for attempt in range(3):  # el mensaje inline puede tardar un instante en ser editable
         try:
-            await bot.edit_message_media(media=media, inline_message_id=inline_id)
+            await bot.edit_message_media(media=media, inline_message_id=inline_id,
+                                         reply_markup=search_button())
+            log.info("Audio %s enviado al mensaje inline", video_id)
             return
         except BadRequest as exc:
             text = str(exc).lower()

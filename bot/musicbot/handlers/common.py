@@ -48,3 +48,8 @@ def link_account_button(bot_username: str | None, in_private: bool) -> InlineKey
         return InlineKeyboardMarkup([[InlineKeyboardButton("🔗 Vincular Last.fm", callback_data="acct:link")]])
     url = f"https://t.me/{bot_username}?start=link" if bot_username else "https://t.me"
     return InlineKeyboardMarkup([[InlineKeyboardButton("🔗 Vincular Last.fm", url=url)]])
+
+
+def search_button() -> InlineKeyboardMarkup:
+    """Botón «🔍 Buscar»: escribe @bot en la barra de mensajes del chat actual (modo inline)."""
+    return InlineKeyboardMarkup([[InlineKeyboardButton("🔍 Buscar", switch_inline_query_current_chat="")]])

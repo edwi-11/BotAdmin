@@ -10,7 +10,7 @@ from telegram.ext import ContextTypes
 
 from ..formatting import esc, link
 from ..lastfm import LastFmError
-from .common import app_of, mention_of, remember_user, reply_html
+from .common import app_of, mention_of, remember_user, reply_html, search_button
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +47,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if msg.chat.type == ChatType.PRIVATE and context.args and context.args[0] == "link":
         await _begin_link(msg, user, context)
         return
-    await reply_html(msg, HELP.replace("{bot}", esc(context.bot.username or "bot")))
+    await reply_html(msg, HELP.replace("{bot}", esc(context.bot.username or "bot")),
+                     reply_markup=search_button())
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
