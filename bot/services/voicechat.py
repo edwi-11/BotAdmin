@@ -1,6 +1,6 @@
 """
 services/voicechat.py
-Música en chats de voz de Telegram para CEO Music.
+Reproductor de chats de voz integrado en el bot existente MUSIC_BOT_TOKEN.
 
 - El BOT (python-telegram-bot) recibe comandos, administra la cola y pinta el reproductor.
 - El USERBOT (Kurigram (fork de Pyrogram) + PyTgCalls, sesión propia en USER_SESSION) entra al VC y transmite.

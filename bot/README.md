@@ -347,4 +347,4 @@ Lanza cada bot en su propio proceso: `main.py` (moderación), `cleaner_bot.py`, 
 en el `.env` se omiten con un aviso; si uno se cae se reinicia solo. El bot de música usa
 `MUSIC_BOT_TOKEN`, `LASTFM_API_KEY`, `LASTFM_API_SECRET` y su propia base (`MUSIC_DATABASE_PATH`).
 Su documentación original está en `musicbot_docs/README.md` y sus pruebas en `musicbot_tests/`.
-El antiguo bot de música (CEO Music: `Music.py`, Audius/Jamendo) fue eliminado.
+El reproductor de chats de voz está integrado en el bot existente `MUSIC_BOT_TOKEN`; no requiere `CEO_MUSIC_BOT_TOKEN` ni un segundo proceso. Para activarlo, configura `API_ID`, `API_HASH` y `USER_SESSION`; el userbot es una cuenta de usuario que transmite en el VC, no otro bot.

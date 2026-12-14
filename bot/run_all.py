@@ -7,7 +7,7 @@ propio polling, token y log, igual que si los corrieras por separado):
     cleaner_bot.py     CEO Cleaner (CLEANER_BOT_TOKEN)           -> si hay token
     broadcast_bot.py   bot anunciador (BROADCAST_BOT_TOKEN)      -> si hay token
     ads_bot.py         bot de publicidad (ADS_BOT_TOKEN)         -> si hay token
-    python -m musicbot bot de música CUR/LY/YouTube (MUSIC_BOT_TOKEN, LASTFM_API_KEY/SECRET)
+    python -m musicbot bot de música + reproductor VC (MUSIC_BOT_TOKEN; API_ID/API_HASH/USER_SESSION opcionales)
 
 Uso (desde esta carpeta):   python run_all.py
 Si un bot se cae se reinicia solo (con espera creciente). Ctrl+C / SIGTERM detiene todos.
@@ -49,7 +49,7 @@ BOTS = [
     ("cleaner", [sys.executable, "cleaner_bot.py"], ["CLEANER_BOT_TOKEN", "CLEANER_SHARED_SECRET"]),
     ("anunciador", [sys.executable, "broadcast_bot.py"], ["BROADCAST_BOT_TOKEN"]),
     ("publicidad", [sys.executable, "ads_bot.py"], ["ADS_BOT_TOKEN"]),
-    ("musica", [sys.executable, "-m", "musicbot"], ["MUSIC_BOT_TOKEN"]),
+    ("musica", [sys.executable, "-m", "musicbot"], ["MUSIC_BOT_TOKEN"]),  # incluye /buscar /next /stop y el reproductor VC
 ]
 # Solo se necesita una de estas por bot si hay alternativas (compatibilidad con el token viejo del musicbot).
 ALIASES = {"MUSIC_BOT_TOKEN": ["TELEGRAM_BOT_TOKEN"]}

@@ -38,11 +38,30 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def post_init(application: Application) -> None:
+    # El reproductor VC usa el MISMO bot MUSIC_BOT_TOKEN; solo la cuenta que habla
+    # en el VC es un userbot autenticado mediante USER_SESSION.
+    try:
+        from services.music_config import load_music_settings
+        from services.voicechat import VoiceMusic
+        voice_settings = load_music_settings(bot_token_override=application.bot.token)
+        if voice_settings.voice_enabled:
+            voice = VoiceMusic(application.bot, voice_settings)
+            await voice.start()
+            application.bot_data["music_vc"] = voice
+            log.info("Reproductor de chat de voz activado con el bot de música existente")
+        else:
+            log.info("Reproductor VC desactivado: configura API_ID, API_HASH y USER_SESSION para activarlo")
+    except Exception as exc:
+        log.exception("No se pudo iniciar el reproductor VC (%s). El bot de música seguirá funcionando.", type(exc).__name__)
+
     me = await application.bot.get_me()
     log.info("Conectado como @%s", me.username)
     await application.bot.set_my_commands([
         BotCommand("cur", "Canción que estás escuchando"),
         BotCommand("ly", "Letra de la canción actual"),
+        BotCommand("buscar", "Buscar y reproducir en el chat de voz"),
+        BotCommand("next", "Saltar a la siguiente canción"),
+        BotCommand("stop", "Detener y vaciar la cola de música"),
         BotCommand("vincular", "Vincular o cambiar tu Last.fm"),
         BotCommand("cuenta", "Ver tu cuenta de Last.fm"),
         BotCommand("desvincular", "Desvincular tu Last.fm"),
@@ -51,6 +70,12 @@ async def post_init(application: Application) -> None:
 
 
 async def post_shutdown(application: Application) -> None:
+    voice = application.bot_data.get("music_vc")
+    if voice is not None:
+        try:
+            await voice.stop()
+        except Exception:
+            log.exception("Error al cerrar el userbot de voz")
     app: AppContext = application.bot_data["app"]
     await app.close()
 
@@ -73,6 +98,10 @@ def build_application(app_ctx: AppContext) -> Application:
     application.add_handler(CommandHandler(["desvincular", "unlink"], account.cmd_unlink))
     application.add_handler(CommandHandler("cur", cur.run_cur))
     application.add_handler(CommandHandler("ly", ly.run_ly))
+
+    # /buscar, /next, /stop y botones del reproductor usan este mismo bot.
+    from handlers.music_bot import register_voice_handlers
+    register_voice_handlers(application)
     application.add_handler(MessageHandler(
         filters.TEXT & ~filters.COMMAND & filters.Regex(TRIGGER), text_trigger))
 

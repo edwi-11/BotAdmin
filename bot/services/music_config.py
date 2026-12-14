@@ -1,11 +1,11 @@
 """
 services/music_config.py
-Configuración propia de CEO Music. Lee el MISMO .env de la raíz del proyecto, pero no
-importa config.py: así CEO Music no depende de las variables ni del arranque del bot
-original (config.py exige BOT_TOKEN y OWNER_IDS al importarse).
+Configuración auxiliar del reproductor de voz integrado en el bot de música existente.
+Reutiliza MUSIC_BOT_TOKEN; API_ID/API_HASH/USER_SESSION autentican la cuenta de usuario
+que transmite en los chats de voz.
 
 Variables nuevas en .env:
-    CEO_MUSIC_BOT_TOKEN, AUDIUS_API_KEY, AUDIUS_BEARER_TOKEN, JAMENDO_CLIENT_ID
+    MUSIC_BOT_TOKEN (compartido), AUDIUS_API_KEY, AUDIUS_BEARER_TOKEN, JAMENDO_CLIENT_ID
 (LOG_LEVEL, si existe, se reutiliza solo para leer el nivel de logging.)
 """
 from __future__ import annotations
@@ -46,12 +46,7 @@ class MusicSettings:
 
     def validate(self) -> None:
         if not self.bot_token or ":" not in self.bot_token:
-            raise RuntimeError("Falta CEO_MUSIC_BOT_TOKEN en .env (token del bot CEO Music, de @BotFather).")
-        # CEO Music debe tener un token propio, distinto al de los demás bots del proyecto.
-        for var in ("BOT_TOKEN", "BROADCAST_BOT_TOKEN", "CLEANER_BOT_TOKEN"):
-            other = os.getenv(var, "").strip()
-            if other and other == self.bot_token:
-                raise RuntimeError(f"CEO_MUSIC_BOT_TOKEN no puede ser el mismo token que {var}.")
+            raise RuntimeError("Falta MUSIC_BOT_TOKEN en .env.")
         if not (self.audius_enabled or self.jamendo_enabled or self.voice_enabled):
             raise RuntimeError(
                 "No hay ningún proveedor musical configurado. Define AUDIUS_API_KEY / AUDIUS_BEARER_TOKEN "
@@ -59,9 +54,10 @@ class MusicSettings:
             )
 
 
-def load_music_settings() -> MusicSettings:
+def load_music_settings(bot_token_override: str | None = None) -> MusicSettings:
+    """Carga ajustes de música; permite integrar la función VC al bot existente."""
     return MusicSettings(
-        bot_token=os.getenv("CEO_MUSIC_BOT_TOKEN", "").strip(),
+        bot_token=(bot_token_override or os.getenv("MUSIC_BOT_TOKEN", "").strip()),
         audius_api_key=os.getenv("AUDIUS_API_KEY", "").strip(),
         audius_bearer_token=os.getenv("AUDIUS_BEARER_TOKEN", "").strip(),
         jamendo_client_id=os.getenv("JAMENDO_CLIENT_ID", "").strip(),

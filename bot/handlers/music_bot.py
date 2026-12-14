@@ -215,7 +215,13 @@ def _in_group(update: Update) -> bool:
 
 async def buscar_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     vc = _voice(context)
-    if vc is not None and _in_group(update):  # En grupos: reproducir en el chat de voz
+    if _in_group(update):
+        if vc is None:
+            if update.effective_message:
+                await update.effective_message.reply_text(
+                    "⚠️ El reproductor de VC no está configurado. Revisa API_ID, API_HASH y USER_SESSION en .env."
+                )
+            return
         await _vc_enqueue(update, context, vc)
         return
     await _run_search(update, context, query=" ".join(context.args or []))
@@ -445,3 +451,11 @@ def register_music_handlers(application: Application, provider_names: list[str])
     application.add_handler(InlineQueryHandler(inline_query))
     application.add_handler(CallbackQueryHandler(music_callback, pattern=rf"^{CALLBACK_PREFIX}:"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, text_search))
+
+
+# Registro mínimo para integrar únicamente el reproductor VC en el bot MUSIC_BOT_TOKEN existente.
+def register_voice_handlers(application: Application) -> None:
+    application.add_handler(CommandHandler("buscar", buscar_command, filters=filters.ChatType.GROUPS))
+    application.add_handler(CommandHandler("next", next_command, filters=filters.ChatType.GROUPS))
+    application.add_handler(CommandHandler("stop", stop_command, filters=filters.ChatType.GROUPS))
+    application.add_handler(CallbackQueryHandler(vc_callback, pattern=r"^vc:"))
