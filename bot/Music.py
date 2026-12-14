@@ -52,10 +52,20 @@ def _setup_logging(settings: MusicSettings) -> None:
 async def post_init(application: Application) -> None:
     settings: MusicSettings = application.bot_data["music_settings"]
     application.bot_data["music_service"] = MusicService(settings)
+    if settings.voice_enabled:
+        try:
+            from services.voicechat import VoiceMusic
+            vc = VoiceMusic(application.bot, settings)
+            await vc.start()
+            application.bot_data["music_vc"] = vc
+        except Exception as exc:  # sin userbot, /buscar sigue funcionando como antes
+            logger.error("No se pudo iniciar el userbot de voz (%s). Revisa API_ID/API_HASH/USER_SESSION.", type(exc).__name__)
     try:
         await application.bot.set_my_commands([
             BotCommand("buscar", "Buscar una canción o artista"),
             BotCommand("tendencias", "Lo más escuchado de la semana"),
+            BotCommand("next", "Saltar la canción del chat de voz"),
+            BotCommand("stop", "Detener la música del chat de voz"),
             BotCommand("help", "Ayuda"),
         ])
     except Exception:  # No es crítico para el funcionamiento
@@ -65,6 +75,9 @@ async def post_init(application: Application) -> None:
 
 
 async def post_shutdown(application: Application) -> None:
+    vc = application.bot_data.get("music_vc")
+    if vc is not None:
+        await vc.stop()
     service: MusicService | None = application.bot_data.get("music_service")
     if service is not None:
         await service.close()

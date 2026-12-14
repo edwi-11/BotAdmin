@@ -28,6 +28,13 @@ class MusicSettings:
     jamendo_client_id: str
     log_level: str
     logs_dir: Path
+    api_id: int = 0
+    api_hash: str = ""
+    user_session: str = ""
+
+    @property
+    def voice_enabled(self) -> bool:
+        return bool(self.api_id and self.api_hash and self.user_session)
 
     @property
     def audius_enabled(self) -> bool:
@@ -45,7 +52,7 @@ class MusicSettings:
             other = os.getenv(var, "").strip()
             if other and other == self.bot_token:
                 raise RuntimeError(f"CEO_MUSIC_BOT_TOKEN no puede ser el mismo token que {var}.")
-        if not (self.audius_enabled or self.jamendo_enabled):
+        if not (self.audius_enabled or self.jamendo_enabled or self.voice_enabled):
             raise RuntimeError(
                 "No hay ningún proveedor musical configurado. Define AUDIUS_API_KEY / AUDIUS_BEARER_TOKEN "
                 "y/o JAMENDO_CLIENT_ID en .env."
@@ -60,4 +67,7 @@ def load_music_settings() -> MusicSettings:
         jamendo_client_id=os.getenv("JAMENDO_CLIENT_ID", "").strip(),
         log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
         logs_dir=BASE_DIR / "logs",
+        api_id=int(os.getenv("API_ID", "0").strip() or 0) if os.getenv("API_ID", "0").strip().isdigit() else 0,
+        api_hash=os.getenv("API_HASH", "").strip(),
+        user_session=os.getenv("USER_SESSION", "").strip(),
     )

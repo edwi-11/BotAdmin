@@ -25,7 +25,7 @@ from telegram import (
     ReplyParameters,
     Update,
 )
-from telegram.constants import ChatAction, ParseMode
+from telegram.constants import ChatAction, ChatType, ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
     Application,
@@ -39,6 +39,7 @@ from telegram.ext import (
 
 from providers.base import ProviderError, Track
 from services.music_service import MusicService
+from services.voicechat import VoiceError
 
 logger = logging.getLogger(__name__)
 
@@ -203,8 +204,90 @@ async def _run_search(
     await working.edit_text(text, reply_markup=keyboard)
 
 
+def _voice(context: ContextTypes.DEFAULT_TYPE):
+    return context.application.bot_data.get("music_vc")
+
+
+def _in_group(update: Update) -> bool:
+    chat = update.effective_chat
+    return chat is not None and chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
+
+
 async def buscar_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    vc = _voice(context)
+    if vc is not None and _in_group(update):  # En grupos: reproducir en el chat de voz
+        await _vc_enqueue(update, context, vc)
+        return
     await _run_search(update, context, query=" ".join(context.args or []))
+
+
+async def _vc_enqueue(update: Update, context: ContextTypes.DEFAULT_TYPE, vc) -> None:
+    message, user = update.effective_message, update.effective_user
+    if message is None or user is None:
+        return
+    query = " ".join(" ".join(context.args or []).split())[:MAX_QUERY_LEN]
+    if not query:
+        await message.reply_text("Escribe qué reproducir. Ejemplo: <code>/buscar Bad Bunny Monaco</code>")
+        return
+    if _on_cooldown(context):
+        await message.reply_text("⏳ Un momento, espera un par de segundos entre pedidos.")
+        return
+    working = await message.reply_text("🔎 Buscando…")
+    try:
+        status, track, pos = await vc.enqueue(message.chat_id, query, user.first_name or "alguien")
+    except VoiceError as exc:
+        await working.edit_text(f"⚠️ {esc(exc.user_message)}")
+        return
+    except Exception:
+        logger.exception("Fallo inesperado al encolar en el VC")
+        await working.edit_text("⚠️ Ocurrió un error inesperado. Intenta de nuevo.")
+        return
+    if status == "queued":
+        await working.edit_text(
+            f"✅ Agregada a la cola (#{pos}): <b>{esc(track.title)}</b> — {esc(track.artist)}")
+    else:
+        try:
+            await working.delete()  # el reproductor ya sirve de confirmación
+        except TelegramError:
+            pass
+
+
+async def next_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    vc, message = _voice(context), update.effective_message
+    if vc is None or message is None:
+        return
+    ok, nxt = await vc.skip(message.chat_id)
+    if not ok:
+        await message.reply_text("No hay nada reproduciéndose.")
+    elif nxt is None:
+        await message.reply_text("⏭ No hay más canciones: reproducción detenida.")
+
+
+async def stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    vc, message = _voice(context), update.effective_message
+    if vc is None or message is None:
+        return
+    if await vc.stop_chat(message.chat_id):
+        await message.reply_text("⏹ Detenido. Cola vaciada y userbot desconectado del chat de voz.")
+    else:
+        await message.reply_text("No hay nada reproduciéndose.")
+
+
+async def vc_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    vc = _voice(context)
+    if query is None:
+        return
+    action = (query.data or "").split(":", 1)[-1]
+    if vc is None or query.message is None or action not in {"pause", "resume", "next", "stop", "refresh"}:
+        await query.answer()
+        return
+    try:
+        answer = await vc.action(query.message.chat.id, query.message.message_id, action)
+    except Exception:
+        logger.exception("Fallo en botón del reproductor")
+        answer = "⚠️ Error inesperado."
+    await query.answer(answer)
 
 
 async def tendencias_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -354,6 +437,9 @@ def register_music_handlers(application: Application, provider_names: list[str])
     application.add_handler(CommandHandler(["start", "help", "ayuda"], start_command))
     application.add_handler(CommandHandler(["buscar", "musica"], buscar_command))
     application.add_handler(CommandHandler("tendencias", tendencias_command))
+    application.add_handler(CommandHandler("next", next_command, filters=filters.ChatType.GROUPS))
+    application.add_handler(CommandHandler("stop", stop_command, filters=filters.ChatType.GROUPS))
+    application.add_handler(CallbackQueryHandler(vc_callback, pattern=r"^vc:"))
     for name in provider_names:
         application.add_handler(CommandHandler(name, _provider_command(name)))
     application.add_handler(InlineQueryHandler(inline_query))
