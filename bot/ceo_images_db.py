@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS ceo_img_registry (
     sha256     TEXT NOT NULL,
     size       INTEGER NOT NULL,
     kind       TEXT NOT NULL,                -- photo | document
+    dhash      TEXT,                         -- huella visual (hex, 256 bits)
     created_by INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
     UNIQUE (chat_id, sha256)
@@ -72,6 +73,7 @@ CREATE TABLE IF NOT EXISTS ceo_img_staging (
     sha256     TEXT NOT NULL,
     size       INTEGER NOT NULL,
     kind       TEXT NOT NULL,
+    dhash      TEXT,
     uids       TEXT NOT NULL,               -- JSON: lista de file_unique_id
     created_at INTEGER NOT NULL,
     UNIQUE (admin_id, sha256)
@@ -100,6 +102,11 @@ CREATE TABLE IF NOT EXISTS ceo_img_events (
 """
 
 
+def hamming(a: str, b: str) -> int:
+    """Bits distintos entre dos huellas visuales (hex)."""
+    return bin(int(a, 16) ^ int(b, 16)).count("1")
+
+
 def _row(row: Optional[aiosqlite.Row]) -> Optional[dict]:
     return dict(row) if row is not None else None
 
@@ -110,6 +117,11 @@ class CeoImageStore:
 
     async def ensure_schema(self) -> None:
         await self._conn.executescript(SCHEMA)
+        for table in ("ceo_img_registry", "ceo_img_staging"):  # bases creadas antes de la huella visual
+            try:
+                await self._conn.execute(f"ALTER TABLE {table} ADD COLUMN dhash TEXT")
+            except aiosqlite.OperationalError:
+                pass
         await self._conn.commit()
 
     # ---------------- configuración activa ---------------- #
@@ -166,18 +178,24 @@ class CeoImageStore:
         await self._conn.commit()
 
     # ---------------- imágenes en preparación ---------------- #
-    async def stage_image(self, admin_id: int, sha256: str, size: int, kind: str, uids: list[str]) -> bool:
-        """Devuelve False si la imagen ya estaba (misma huella o mismo file_unique_id)."""
+    async def stage_image(
+        self, admin_id: int, sha256: str, size: int, kind: str, uids: list[str],
+        dhash: Optional[str] = None, max_dist: int = 0,
+    ) -> bool:
+        """Devuelve False si la imagen ya estaba (misma huella, mismo file_unique_id
+        o huella visual prácticamente idéntica)."""
         cur = await self._conn.execute(
-            "SELECT sha256, uids FROM ceo_img_staging WHERE admin_id = ?", (admin_id,)
+            "SELECT sha256, uids, dhash FROM ceo_img_staging WHERE admin_id = ?", (admin_id,)
         )
         incoming = set(uids)
         for row in await cur.fetchall():
             if row["sha256"] == sha256 or incoming & set(json.loads(row["uids"])):
                 return False
+            if dhash and row["dhash"] and hamming(dhash, row["dhash"]) <= max_dist:
+                return False
         await self._conn.execute(
-            "INSERT INTO ceo_img_staging (admin_id, sha256, size, kind, uids, created_at) VALUES (?,?,?,?,?,?)",
-            (admin_id, sha256, size, kind, json.dumps(sorted(incoming)), int(time.time())),
+            "INSERT INTO ceo_img_staging (admin_id, sha256, size, kind, dhash, uids, created_at) VALUES (?,?,?,?,?,?,?)",
+            (admin_id, sha256, size, kind, dhash, json.dumps(sorted(incoming)), int(time.time())),
         )
         await self._conn.commit()
         return True
@@ -230,13 +248,13 @@ class CeoImageStore:
                  admin_id, now),
             )
             cur = await self._conn.execute(
-                "SELECT sha256, size, kind, uids FROM ceo_img_staging WHERE admin_id = ?", (admin_id,)
+                "SELECT sha256, size, kind, dhash, uids FROM ceo_img_staging WHERE admin_id = ?", (admin_id,)
             )
             for row in await cur.fetchall():
                 await self._conn.execute(
-                    "INSERT OR IGNORE INTO ceo_img_registry (chat_id, sha256, size, kind, created_by, created_at) "
-                    "VALUES (?,?,?,?,?,?)",
-                    (chat_id, row["sha256"], row["size"], row["kind"], admin_id, now),
+                    "INSERT OR IGNORE INTO ceo_img_registry (chat_id, sha256, size, kind, dhash, created_by, created_at) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (chat_id, row["sha256"], row["size"], row["kind"], row["dhash"], admin_id, now),
                 )
                 rid = (await (await self._conn.execute(
                     "SELECT id FROM ceo_img_registry WHERE chat_id = ? AND sha256 = ?",
@@ -266,6 +284,12 @@ class CeoImageStore:
         )
         row = await cur.fetchone()
         return int(row["registry_id"]) if row else None
+
+    async def get_dhashes(self, chat_id: int) -> list[tuple[int, str]]:
+        cur = await self._conn.execute(
+            "SELECT id, dhash FROM ceo_img_registry WHERE chat_id = ? AND dhash IS NOT NULL", (chat_id,)
+        )
+        return [(int(r["id"]), r["dhash"]) for r in await cur.fetchall()]
 
     async def has_size(self, chat_id: int, size: Optional[int]) -> bool:
         """Prefiltro sin falsos negativos: huellas iguales implican tamaños iguales.

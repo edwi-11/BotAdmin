@@ -2,13 +2,12 @@
 handlers/ceo_images.py
 «CEO A CONFIGURAR»: reconocimiento ESTRICTAMENTE EXACTO de imágenes.
 
-- Solo compara identificadores (file_unique_id) y huellas SHA-256 de los
-  archivos que Telegram entrega. Sin IA, sin similitud perceptual: una imagen
-  recortada, con texto o distinta NO activa la regla.
-- Nota honesta: Telegram recomprime las fotos enviadas como «foto», así que la
-  huella SHA-256 identifica el archivo que Telegram sirve, no necesariamente el
-  original binario. Si se reenvía la misma imagen (mismo file_unique_id) o se
-  vuelve a subir un archivo idéntico y Telegram lo procesa igual, coincide.
+- Coincidencias: file_unique_id (reenvíos), SHA-256 (documentos idénticos) y una
+  huella visual ESTRICTA (dHash, ver DHASH_MAX_DIST) para copias descargadas y
+  vueltas a subir, que Telegram/X/Google recomprimen y cambian los bytes. Sin IA,
+  sin reconocimiento facial, sin embeddings: recortes, barras grandes u otras
+  imágenes NO activan la regla. La huella visual tolera recompresión/reescalado,
+  por eso la coincidencia ya no es binaria y el aviso al staff lo indica.
 - Reutiliza lo existente: permisos (utils.permissions), grupos verificados
   (utils.groups), advertencias (db.add_warning + castigo configurado de
   handlers.moderation), logs (db.add_log) y apelaciones (handlers.appeals).
@@ -20,6 +19,7 @@ import asyncio
 import hashlib
 import hmac
 import html
+import io
 import logging
 import re
 import secrets
@@ -29,12 +29,13 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Optional
 
+from PIL import Image
 from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatMemberStatus, ParseMode
 from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import ApplicationHandlerStop, ContextTypes
 
-from ceo_images_db import CODE_TTL, CeoImageStore
+from ceo_images_db import CODE_TTL, CeoImageStore, hamming
 from handlers.appeals import _store as _appeal_store, dm_sanction, open_case
 from handlers.moderation import _apply_warn_punishment
 from utils.formatting import humanize_seconds
@@ -51,6 +52,12 @@ CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _CODE_RE = re.compile(r"^[A-Z0-9]{8}$")
 BOT_NAME = "CEO | Moderación automática"
 REASON = "Imagen registrada detectada (CEO)"
+
+# Huella visual (dHash 16x16 = 256 bits). Calibrada: recompresión JPEG, reescalado y
+# cambios leves de brillo quedan en 0-3 bits; recortes, barras grandes u otras
+# imágenes quedan en 18 o más. 8 deja margen sin confundir imágenes distintas.
+DHASH_MAX_DIST = 8
+PHOTO_PROBE_PX = 320   # al vigilar se descarga la variante pequeña de la foto
 
 PUNISH_LABEL = {"ban": "Banear", "mute": "Silenciar", "warn": "Dar advertencia", "del": "Eliminar mensaje"}
 
@@ -92,24 +99,45 @@ class Media:
     file_id: str
     uids: list[str]
     size: Optional[int]
+    probe_id: Optional[str] = None     # variante pequeña de la foto (para la huella visual)
+    probe_size: Optional[int] = None
 
 
 def _media_of(msg) -> Optional[Media]:
     if msg.photo:
         best = msg.photo[-1]
-        return Media("photo", best.file_id, [p.file_unique_id for p in msg.photo], best.file_size)
+        probe = next((p for p in msg.photo if max(p.width, p.height) >= PHOTO_PROBE_PX), best)
+        return Media("photo", best.file_id, [p.file_unique_id for p in msg.photo], best.file_size,
+                     probe.file_id, probe.file_size)
     doc = msg.document
     if doc is not None and (doc.mime_type or "").startswith("image/"):
         return Media("document", doc.file_id, [doc.file_unique_id], doc.file_size)
     return None
 
 
-async def _sha256_of(bot, media: Media) -> Optional[tuple[str, int]]:
-    if media.size is not None and media.size > MAX_BYTES:
+async def _download(bot, file_id: str, size: Optional[int]) -> Optional[bytes]:
+    if size is not None and size > MAX_BYTES:
         return None
-    tg_file = await bot.get_file(media.file_id)
-    data = await tg_file.download_as_bytearray()
-    return hashlib.sha256(data).hexdigest(), len(data)
+    tg_file = await bot.get_file(file_id)
+    return bytes(await tg_file.download_as_bytearray())
+
+
+def _dhash_sync(data: bytes, n: int = 16) -> Optional[str]:
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            im.draft("L", (n * 8, n * 8))
+            px = list(im.convert("L").resize((n + 1, n), Image.LANCZOS).tobytes())
+    except Exception:  # noqa: BLE001 - formato no decodificable (p. ej. HEIC)
+        return None
+    bits = 0
+    for r in range(n):
+        for c in range(n):
+            bits = (bits << 1) | (px[r * (n + 1) + c] > px[r * (n + 1) + c + 1])
+    return format(bits, f"0{n * n // 4}x")
+
+
+async def _dhash_of(data: bytes) -> Optional[str]:
+    return await asyncio.to_thread(_dhash_sync, data)
 
 
 # --------------------------------------------------------------------------- #
@@ -464,15 +492,16 @@ async def ceo_media_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def _collect(context, store: CeoImageStore, msg, admin_id: int, media: Media) -> None:
     try:
-        hashed = await _sha256_of(context.bot, media)
+        data = await _download(context.bot, media.file_id, media.size)
     except TelegramError as exc:
         await msg.reply_text(f"❌ No pude descargar esa imagen para calcular su huella: {exc}")
         return
-    if hashed is None:
+    if data is None:
         await msg.reply_text("❌ Esa imagen pesa más de 20 MB y no puedo calcular su huella.")
         return
-    sha, size = hashed
-    added = await store.stage_image(admin_id, sha, size, media.kind, media.uids)
+    sha, size = hashlib.sha256(data).hexdigest(), len(data)
+    added = await store.stage_image(
+        admin_id, sha, size, media.kind, media.uids, await _dhash_of(data), DHASH_MAX_DIST)
     total = await store.count_staged(admin_id)
     text = f"✅ Imagen registrada ({total} en total)." if added else f"ℹ️ Esa imagen ya estaba registrada ({total} en total)."
     await msg.reply_text(text, reply_markup=_collect_markup())
@@ -487,21 +516,47 @@ async def _is_protected(context, chat_id: int, user, msg) -> bool:
     return await db.is_user_freed(chat_id, user.id)
 
 
+async def _match_content(context, store: CeoImageStore, chat_id: int, media: Media) -> tuple[Optional[int], str]:
+    """Reenvíos/copias con otro file_unique_id: SHA-256 exacto (archivos originales) y huella visual
+    estricta (copias descargadas y vueltas a subir, que Telegram u otros sitios recomprimen)."""
+    try:
+        if media.kind == "document" and await store.has_size(chat_id, media.size):
+            data = await _download(context.bot, media.file_id, media.size)
+            if data is not None:
+                rid = await store.match_sha(chat_id, hashlib.sha256(data).hexdigest())
+                if rid is not None:
+                    return rid, "sha256"
+        known = await store.get_dhashes(chat_id)
+        if not known:
+            return None, ""
+        if media.kind == "photo":
+            data = await _download(context.bot, media.probe_id, media.probe_size)
+        else:
+            data = await _download(context.bot, media.file_id, media.size)
+        if data is None:
+            return None, ""
+        probe = await _dhash_of(data)
+    except TelegramError as exc:
+        logger.warning("CEO imágenes: no pude descargar para comparar (%s): %s", chat_id, exc)
+        return None, ""
+    if probe is None:
+        return None, ""
+    best_id, best_d = None, DHASH_MAX_DIST + 1
+    for rid, dh in known:
+        d = hamming(probe, dh)
+        if d < best_d:
+            best_id, best_d = rid, d
+    return (best_id, f"huella visual (dist. {best_d}/256)") if best_id is not None else (None, "")
+
+
 async def _monitor(context, store: CeoImageStore, msg, chat, user, media: Media) -> None:
     cfg = await store.get_config(chat.id)
     if cfg is None:
         return
     registry_id = await store.match_uids(chat.id, media.uids)
     method = "file_unique_id"
-    if registry_id is None and await store.has_size(chat.id, media.size):
-        try:
-            hashed = await _sha256_of(context.bot, media)
-        except TelegramError as exc:
-            logger.warning("CEO imágenes: no pude descargar para comparar (%s): %s", chat.id, exc)
-            return
-        if hashed is not None:
-            registry_id = await store.match_sha(chat.id, hashed[0])
-            method = "sha256"
+    if registry_id is None:
+        registry_id, method = await _match_content(context, store, chat.id, media)
     if registry_id is None:
         return
     if await _is_protected(context, chat.id, user, msg):
@@ -611,9 +666,10 @@ async def _notify_staff(context, cfg, chat, user, event_id, ok, result, deleted,
         f"• Grupo: {h(chat.title)}\n"
         f"• Usuario: <a href=\"tg://user?id={user.id}\">{h(user.full_name)}</a>\n"
         f"• ID: <code>{user.id}</code>\n"
+        f"• Coincidencia: {h(ev['method'])}\n"
         f"• Acción: {h(status)}\n"
         f"• Mensaje eliminado: {deleted_txt}\n"
-        "• Imagen detectada: ver imagen adjunta"
+        f"• Federación (toca para copiar): <code>/fban {user.id} A1</code>"
     )
     markup = _kb(
         [("BANEAR USUARIO", f"ceoi:s:b:{event_id}"), ("SILENCIAR USUARIO", f"ceoi:s:m:{event_id}")],
@@ -621,15 +677,7 @@ async def _notify_staff(context, cfg, chat, user, event_id, ok, result, deleted,
     )
     staff = int(cfg["staff_chat_id"])
     try:
-        sender = context.bot.send_photo if ev["kind"] == "photo" else context.bot.send_document
-        await sender(staff, ev["file_id"], caption=text, parse_mode=ParseMode.HTML, reply_markup=markup)
-        return
-    except TelegramError as exc:
-        logger.info("CEO imágenes: no pude adjuntar la imagen al staff (%s): %s", staff, exc)
-    try:
-        await context.bot.send_message(
-            staff, text.replace("ver imagen adjunta", "no disponible"),
-            parse_mode=ParseMode.HTML, reply_markup=markup)
+        await context.bot.send_message(staff, text, parse_mode=ParseMode.HTML, reply_markup=markup)
     except TelegramError as exc:
         logger.warning("CEO imágenes: no pude notificar al staff %s: %s", staff, exc)
 
