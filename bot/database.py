@@ -56,6 +56,16 @@ CREATE TABLE IF NOT EXISTS afk (
     since       INTEGER NOT NULL
 );
 
+-- Tiempo acumulado en BRB (solo periodos FINALIZADOS), por grupo y usuario.
+CREATE TABLE IF NOT EXISTS brb_stats (
+    group_id      INTEGER NOT NULL,
+    user_id       INTEGER NOT NULL,
+    total_seconds INTEGER NOT NULL DEFAULT 0,
+    brb_count     INTEGER NOT NULL DEFAULT 0,
+    updated_at    INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS group_settings (
     group_id         INTEGER PRIMARY KEY,
     welcome_enabled  INTEGER NOT NULL DEFAULT 1,
@@ -1398,6 +1408,44 @@ class Database:
     async def remove_afk(self, user_id: int) -> None:
         await self.conn.execute("DELETE FROM afk WHERE user_id = ?", (user_id,))
         await self.conn.commit()
+
+    async def add_brb_time(self, group_id: int, user_id: int, seconds: int) -> None:
+        """Suma (nunca reemplaza) una ausencia BRB finalizada al acumulado del usuario en el grupo."""
+        await self.conn.execute(
+            """
+            INSERT INTO brb_stats (group_id, user_id, total_seconds, brb_count, updated_at)
+            VALUES (?, ?, ?, 1, ?)
+            ON CONFLICT(group_id, user_id) DO UPDATE SET
+                total_seconds = total_seconds + excluded.total_seconds,
+                brb_count = brb_count + 1,
+                updated_at = excluded.updated_at
+            """,
+            (group_id, user_id, int(seconds), int(time.time())),
+        )
+        await self.conn.commit()
+
+    async def get_brb_top(self, group_id: int, limit: int = 10) -> list[tuple[int, Optional[str], Optional[str], int]]:
+        """(user_id, username, first_name, total_seconds) de mayor a menor acumulado."""
+        cursor = await self.conn.execute(
+            """
+            SELECT b.user_id, u.username, u.first_name, b.total_seconds
+            FROM brb_stats b LEFT JOIN users u ON u.user_id = b.user_id
+            WHERE b.group_id = ? AND b.total_seconds > 0
+            ORDER BY b.total_seconds DESC, b.user_id ASC LIMIT ?
+            """,
+            (group_id, limit),
+        )
+        return [(r["user_id"], r["username"], r["first_name"], r["total_seconds"]) for r in await cursor.fetchall()]
+
+    async def get_brb_totals(self, group_id: int, user_ids: list[int]) -> dict[int, int]:
+        if not user_ids:
+            return {}
+        marks = ",".join("?" * len(user_ids))
+        cursor = await self.conn.execute(
+            f"SELECT user_id, total_seconds FROM brb_stats WHERE group_id = ? AND user_id IN ({marks})",
+            (group_id, *user_ids),
+        )
+        return {r["user_id"]: r["total_seconds"] for r in await cursor.fetchall()}
 
     async def get_all_afk(self) -> list[AfkRecord]:
         cursor = await self.conn.execute("SELECT * FROM afk")

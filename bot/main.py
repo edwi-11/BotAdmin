@@ -48,6 +48,7 @@ from handlers.activity_ranking import ranking_callback, top_command
 from handlers.anuncios import close_anuncios, init_anuncios, register_anuncios_handlers
 from utils.activity_stats import schedule_activity_resets, track_activity
 from utils.weekly_summary import count_new_members, schedule_weekly_summary
+from handlers.ceo_images import ceo_img_callback, ceo_media_router, ceo_text_router
 from handlers.appeals import (
     apelargrupo_command,
     appeal_callback,
@@ -56,7 +57,7 @@ from handlers.appeals import (
     try_consume_appeal_note,
     try_consume_staff_forward,
 )
-from handlers.afk import brb_text_trigger, load_afk_cache, track_and_check_afk, unbrb_text_trigger
+from handlers.afk import top_brb_command, brb_text_trigger, load_afk_cache, track_and_check_afk, unbrb_text_trigger
 from handlers.channel_lock import canal_command, canal_verify_callback, channel_gate
 from handlers.captcha import (
     captcha_gatekeeper,
@@ -748,6 +749,7 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("aceptar", aceptar_command, block=False))
 
     # --- Moderación básica (los únicos comandos "/" que quedan) ---
+    application.add_handler(CommandHandler("topbrb", top_brb_command))
     application.add_handler(CommandHandler("ban", ban_command))
     application.add_handler(CommandHandler("reportar", report_command))
     application.add_handler(CommandHandler("setwelcomeimg", setwelcomeimg_command))
@@ -882,6 +884,21 @@ def build_application() -> Application:
     # el comando ya fue procesado por su handler correspondiente) ---
     application.add_handler(
         MessageHandler(filters.COMMAND & filters.ChatType.GROUPS, on_command_cleanup), group=5
+    )
+
+    # --- CEO A CONFIGURAR: reconocimiento exacto de imágenes (handlers/ceo_images.py).
+    # Grupo -5: corre antes que ceo_trigger (Gemini) para que «CEO A CONFIGURAR»
+    # y «ceo codigo» no se interpreten como charla con la IA. ---
+    application.add_handler(CallbackQueryHandler(ceo_img_callback, pattern=r"^ceoi:"))
+    application.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND & (filters.ChatType.GROUPS | filters.ChatType.PRIVATE),
+                       ceo_text_router),
+        group=-5,
+    )
+    application.add_handler(
+        MessageHandler((filters.PHOTO | filters.Document.IMAGE)
+                       & (filters.ChatType.GROUPS | filters.ChatType.PRIVATE), ceo_media_router),
+        group=-5,
     )
 
     # --- Filtro de palabras prohibidas: revisa cada mensaje de texto/caption

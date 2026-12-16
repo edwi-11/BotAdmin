@@ -44,6 +44,9 @@ _BRB_TEXT_PATTERN = re.compile(r"^brb\b[\s:,-]*(.*)$", re.IGNORECASE | re.DOTALL
 _BRB_END_PATTERN = re.compile(r"\bbrb\b[\s.!?¡¿,;:)\]]*$", re.IGNORECASE)
 # "unbrb" (sin "/"), sola o seguida de cualquier cosa al inicio del mensaje.
 _UNBRB_TEXT_PATTERN = re.compile(r"^unbrb\b", re.IGNORECASE)
+# "top brb" (sin "/"): ranking de tiempo acumulado en BRB. Se evalúa ANTES que los
+# patrones de brb porque "top brb" termina en la palabra "brb".
+_TOP_BRB_PATTERN = re.compile(r"^top\s+brb\s*$", re.IGNORECASE)
 
 
 def _get_db(context: ContextTypes.DEFAULT_TYPE) -> Database:
@@ -60,6 +63,37 @@ async def load_afk_cache(db: Database) -> dict[int, AfkRecord]:
     cache = {record.user_id: record for record in records}
     logger.info("Caché AFK cargada con %d usuario(s).", len(cache))
     return cache
+
+
+async def _record_brb_time(db: Database, record: AfkRecord) -> None:
+    """Suma al acumulado del grupo donde se activó el BRB el periodo que acaba de terminar.
+    Nunca rompe el flujo BRB si falla."""
+    if record.group_id is None:
+        return
+    elapsed = int(time.time()) - record.since
+    if elapsed <= 0:
+        return
+    try:
+        await db.add_brb_time(record.group_id, record.user_id, elapsed)
+    except Exception:  # noqa: BLE001
+        logger.exception("No se pudo guardar el tiempo BRB de %s", record.user_id)
+
+
+async def top_brb_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """`top BRB` o /topbrb: imagen + mensaje con el TOP 10 de tiempo acumulado en BRB del grupo."""
+    from utils.brb_image import build_brb_image  # import perezoso: Pillow solo al usarlo
+
+    chat, message = update.effective_chat, update.effective_message
+    if chat is None or message is None:
+        return
+    if chat.type not in ("group", "supergroup"):
+        await message.reply_text("Este comando solo funciona en grupos.")
+        return
+    result = await build_brb_image(context.bot, _get_db(context), chat, _get_cache(context))
+    if result is None:
+        await message.reply_text("Todavía nadie tiene tiempo acumulado en BRB en este grupo.")
+        return
+    await message.reply_photo(photo=result.photo, caption=result.caption)
 
 
 async def _is_afk_enabled_here(db: Database, chat) -> bool:
@@ -83,6 +117,10 @@ async def _activate_afk(
                 "⚠️ El estado AFK está desactivado en este grupo\\.", parse_mode=ParseMode.MARKDOWN_V2
             )
         return
+
+    previous = cache.get(user.id)
+    if previous is not None:  # BRB anterior que no se había cerrado: se contabiliza antes de reiniciar el reloj
+        await _record_brb_time(db, previous)
 
     record = await db.set_afk(
         user_id=user.id,
@@ -123,6 +161,9 @@ async def brb_text_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return False
 
     text = (message.text or "").strip()
+    if _TOP_BRB_PATTERN.match(text):
+        await top_brb_command(update, context)
+        return True
     match = _BRB_TEXT_PATTERN.match(text)
     if match:
         # "brb almorzando" -> brb al INICIO, lo que sigue es el motivo.
@@ -176,6 +217,7 @@ async def unbrb_text_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return True
 
     await db.remove_afk(target.id)
+    await _record_brb_time(db, record)
     await reply_table(update, context, "✅ BRB removido", [
         ("👤 Usuario", user_link(target.id, target.first_name)),
         ("🛡 Removido por", user_link(user.id, user.first_name)),
@@ -247,6 +289,7 @@ async def track_and_check_afk(update: Update, context: ContextTypes.DEFAULT_TYPE
     record = cache.pop(user.id, None)
     if record is not None:
         await db.remove_afk(user.id)
+        await _record_brb_time(db, record)
         elapsed = int(time.time()) - record.since
         reason_display = escape_md(record.reason) if record.reason else "No especificado"
         text = (

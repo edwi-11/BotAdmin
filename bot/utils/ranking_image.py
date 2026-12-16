@@ -320,7 +320,10 @@ def _draw_pill(img: Image.Image, draw: ImageDraw.ImageDraw, text: str, right_x: 
     draw.text((x0 + pad_x - bbox[0], y0 + pad_y - bbox[1]), text, font=_FONTS.pill, fill=TEXT_COLOR)
 
 
-def draw_header(img: Image.Image, draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], period: str) -> int:
+def draw_header(
+    img: Image.Image, draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], period: str,
+    title: str = "TOP ACTIVITY", subtitle: str = "Ranking de mensajes del grupo", pill_label: Optional[str] = None,
+) -> int:
     """Dibuja el encabezado dentro de `box` (área de contenido del panel)
     y devuelve el `y` donde puede empezar el siguiente bloque (las filas)."""
     x0, y0, x1, _ = box
@@ -328,13 +331,13 @@ def draw_header(img: Image.Image, draw: ImageDraw.ImageDraw, box: tuple[int, int
     _draw_header_icon(img, x0, y0 + 6, icon_size)
 
     title_x = x0 + icon_size + 20
-    draw.text((title_x, y0 - 6), "TOP ACTIVITY", font=_FONTS.title, fill=TEXT_COLOR)
+    draw.text((title_x, y0 - 6), title, font=_FONTS.title, fill=TEXT_COLOR)
 
-    period_label = PERIOD_LABELS.get(period, "Siempre").upper()
+    period_label = pill_label or PERIOD_LABELS.get(period, "Siempre").upper()
     _draw_pill(img, draw, period_label, x1, y0 + 2)
 
     y = y0 + 64
-    draw.text((title_x, y), "Ranking de mensajes del grupo", font=_FONTS.subtitle, fill=TEXT_SECONDARY)
+    draw.text((title_x, y), subtitle, font=_FONTS.subtitle, fill=TEXT_SECONDARY)
     y += 48
 
     content_w = x1 - x0
@@ -382,6 +385,7 @@ def draw_user(
     box: tuple[int, int, int, int],
     y: int,
     row_h: int,
+    count_text: Optional[str] = None,
 ) -> None:
     x0, _, x1, _ = box
     row_cy = y + row_h / 2
@@ -410,7 +414,7 @@ def draw_user(
         name = name[:-2] + "…"
     draw.text((text_x, y + 1), name, font=_FONTS.name, fill=TEXT_COLOR)
 
-    count_txt = f"{count:,}".replace(",", ".") + " mensajes"
+    count_txt = count_text or (f"{count:,}".replace(",", ".") + " mensajes")
     cb = draw.textbbox((0, 0), count_txt, font=_FONTS.count)
     cw = cb[2] - cb[0]
     draw.text((x1 - cw, y + 2), count_txt, font=_FONTS.count, fill=TEXT_SECONDARY)
@@ -475,6 +479,7 @@ def draw_footer(
     total_messages: int,
     updated_label: str,
     icons: dict[str, Optional[Image.Image]],
+    total_label: Optional[str] = None,
 ) -> None:
     x0, y0, x1, _ = box
     content_w = x1 - x0
@@ -484,7 +489,7 @@ def draw_footer(
     y = y0 + 26
 
     members_txt = f"{members_count:,}".replace(",", ".") + " miembros" if members_count is not None else "— miembros"
-    total_txt = f"{total_messages:,}".replace(",", ".") + " mensajes"
+    total_txt = total_label or (f"{total_messages:,}".replace(",", ".") + " mensajes")
     stats = [("members", members_txt), ("messages", total_txt), ("calendar", updated_label)]
 
     sx = x0
