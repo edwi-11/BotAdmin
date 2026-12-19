@@ -44,7 +44,7 @@ from handlers.activation import (
     on_bot_membership_change,
 )
 from handlers.admin import admin_command, permiso_command, quitarpermiso_command, unadmin_command
-from handlers.activity_ranking import ranking_callback, top_command
+from handlers.activity_ranking import mytop_command, ranking_callback, top_command
 from handlers.anuncios import close_anuncios, init_anuncios, register_anuncios_handlers
 from utils.activity_stats import schedule_activity_resets, track_activity
 from utils.weekly_summary import count_new_members, schedule_weekly_summary
@@ -57,7 +57,7 @@ from handlers.appeals import (
     try_consume_appeal_note,
     try_consume_staff_forward,
 )
-from handlers.afk import top_brb_command, brb_text_trigger, load_afk_cache, track_and_check_afk, unbrb_text_trigger
+from handlers.afk import top_brb_callback, top_brb_command, brb_text_trigger, load_afk_cache, track_and_check_afk, unbrb_text_trigger
 from handlers.channel_lock import canal_command, canal_verify_callback, channel_gate
 from handlers.captcha import (
     captcha_gatekeeper,
@@ -262,6 +262,7 @@ BOT_COMMANDS = [
     BotCommand("recuperar", "Ver quiénes fueron expulsados y por quién"),
     BotCommand("resumen", "Resumir lo último que se habló en el grupo"),
     BotCommand("top", "Ver el top 10 de más mensajes del grupo"),
+    BotCommand("mytop", "Ver tu actividad en todos los grupos"),
     BotCommand("nuevavotacion", "Crear una votación (propietario del grupo)"),
     BotCommand("menuvotacion", "Administrar las votaciones del grupo"),
 ]
@@ -797,6 +798,8 @@ def build_application() -> Application:
 
     # --- /top: ranking de mensajes ---
     application.add_handler(CommandHandler("top", top_command))
+    application.add_handler(CommandHandler("mytop", mytop_command))
+    application.add_handler(CallbackQueryHandler(top_brb_callback, pattern=r"^brbtop_(g|w)$"))
 
     # --- Economía (handlers/economy.py) ---
     application.add_handler(CommandHandler(["saldo", "perfil", "economia"], saldo_command))
@@ -846,7 +849,7 @@ def build_application() -> Application:
     application.add_handler(CallbackQueryHandler(votaciones_callback, pattern=r"^vt:"))
     application.add_handler(CallbackQueryHandler(fedpromote_callback, pattern=r"^fedp:"))
     application.add_handler(CallbackQueryHandler(confession_reaction_callback, pattern=r"^conf:react:"))
-    application.add_handler(CallbackQueryHandler(ranking_callback, pattern=r"^ranking_(today|week|all)$"))
+    application.add_handler(CallbackQueryHandler(ranking_callback, pattern=r"^ranking_((g|w)_)?(today|week|all)$"))
 
     # Router de mensajes libres (texto o media): editor de recurrentes,
     # wizard de palabras prohibidas, ediciones pendientes del menú y "brb".

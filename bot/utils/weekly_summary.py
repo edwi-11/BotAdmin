@@ -19,8 +19,8 @@ reciben el resumen mientras sigan bloqueados.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
-import html
 import logging
 
 from telegram import Update
@@ -36,9 +36,6 @@ logger = logging.getLogger(__name__)
 _SUMMARY_HOUR = 20
 _SUMMARY_MINUTE = 0
 _SUMMARY_WEEKDAY = (6,)  # run_daily: 0=lunes ... 6=domingo
-
-_TOP_N = 5
-
 
 async def count_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Suma 1 al contador semanal de miembros nuevos del grupo. No hace
@@ -57,41 +54,53 @@ async def count_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await db.increment_weekly_new_members(chat.id)
 
 
-def _entry_name(entry) -> str:
-    return f"@{entry.username}" if entry.username else html.escape(entry.display_name)
+def current_week_key() -> str:
+    y, w, _ = dt.date.today().isocalendar()
+    return f"{y}-W{w:02d}"
 
 
-async def _send_group_summary(context: ContextTypes.DEFAULT_TYPE, db: Database, group_id: int, title: str) -> None:
-    top_entries = await db.get_activity_ranking(group_id, "week", limit=_TOP_N)
-    total_week = await db.get_activity_week_total(group_id)
-    new_members = await db.get_weekly_new_members(group_id)
-
-    if not top_entries and total_week == 0 and new_members == 0:
-        return  # nada pasó esta semana, no molestamos con un mensaje vacío
-
-    lines = [f"📊 <b>Resumen semanal — {html.escape(title)}</b>", ""]
-    if top_entries:
-        lines.append("🏆 Más activos de la semana:")
-        for i, entry in enumerate(top_entries, start=1):
-            lines.append(f"{i}. {_entry_name(entry)} — {entry.week_messages} mensajes")
-        lines.append("")
-
-    lines.append(f"💬 Mensajes totales esta semana: {total_week}")
-    lines.append(f"🆕 Miembros nuevos esta semana: {new_members}")
-
+def _week_label(week_key: str) -> str:
     try:
-        await context.bot.send_message(group_id, "\n".join(lines), parse_mode="HTML")
-    except TelegramError as exc:
-        logger.warning("No se pudo mandar el resumen semanal al grupo %s: %s", group_id, exc)
+        y, w = week_key.split("-W")
+        mon = dt.date.fromisocalendar(int(y), int(w), 1)
+        return f"SEMANA {mon:%d/%m} - {mon + dt.timedelta(days=6):%d/%m}"
+    except ValueError:
+        return "SEMANA"
+
+
+async def send_weekly_reports(context: ContextTypes.DEFAULT_TYPE, week_key: str) -> None:
+    """Manda a cada grupo (1) el resumen semanal con podio y (2) el Top BRB semanal, ambos como
+    imagen. Cada envío se marca en `activity_meta` (clave por grupo + semana) para no duplicarse
+    aunque el job corra dos veces. Debe ejecutarse ANTES del reinicio semanal de contadores."""
+    from utils.brb_image import build_brb_weekly_image
+    from utils.ceo_cards import build_weekly_podium
+
+    db: Database = context.application.bot_data["db"]
+    label = _week_label(week_key)
+    for group_id, title in await db.get_known_groups():
+        if await db.is_channel_locked(group_id):
+            continue
+        sum_key, brb_key = f"wk_sum:{group_id}", f"wk_brb:{group_id}"
+        try:
+            if await db.get_meta(sum_key) != week_key:
+                photo = await build_weekly_podium(context.bot, db, group_id, title, label)
+                if photo is not None:
+                    await context.bot.send_photo(group_id, photo)
+                await db.set_meta(sum_key, week_key)
+            if await db.get_meta(brb_key) != week_key:
+                res = await build_brb_weekly_image(context.bot, db, group_id, title, label)
+                if res is not None:
+                    await context.bot.send_photo(group_id, res.photo, caption=res.caption)
+                await db.set_meta(brb_key, week_key)
+        except TelegramError as exc:
+            logger.warning("No se pudo mandar el resumen semanal al grupo %s: %s", group_id, exc)
+        except Exception:  # noqa: BLE001
+            logger.exception("Falló el resumen semanal del grupo %s", group_id)
+        await asyncio.sleep(0.5)  # evita flood limits con muchos grupos
 
 
 async def _weekly_summary_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    db: Database = context.application.bot_data["db"]
-    groups = await db.get_known_groups()
-    for group_id, title in groups:
-        if await db.is_channel_locked(group_id):
-            continue
-        await _send_group_summary(context, db, group_id, title)
+    await send_weekly_reports(context, current_week_key())
 
 
 def schedule_weekly_summary(application: Application) -> None:

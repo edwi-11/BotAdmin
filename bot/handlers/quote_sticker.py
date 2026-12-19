@@ -88,7 +88,7 @@ from telegram.ext import ContextTypes
 from config import settings
 from utils.formatting import error
 from utils.message_log import describe_media, get_previous, get_stub
-from utils.permissions import is_owner
+from utils.permissions import check_executor_is_admin, is_owner
 from utils.telegram_media import (
     MediaThumb,
     _download_image,
@@ -1632,10 +1632,73 @@ def _to_bytes(img: Image.Image, as_webp: bool) -> io.BytesIO:
 # --------------------------------------------------------------------- #
 # Comando /q
 # --------------------------------------------------------------------- #
+async def _delete_saved_sticker(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/q d (respondiendo a un sticker): borra ese sticker del grupo, de la base de datos y sus
+    votos. Solo administradores. No toca ningún otro sticker."""
+    message, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    perm = await check_executor_is_admin(context.bot, chat.id, user.id)
+    if not perm.allowed:
+        await message.reply_text(error("Solo los administradores pueden usar /q d."))
+        return
+    target = message.reply_to_message
+    if target is None or target.sticker is None:
+        await message.reply_text(error("Responde al sticker que quieres eliminar con /q d."))
+        return
+    db = context.application.bot_data["db"]
+    sid = None
+    # 1) id guardado en los botones 👍/👎 del propio sticker (sirve también para los publicados automáticamente)
+    markup = getattr(target, "reply_markup", None)
+    for row in (markup.inline_keyboard if markup else []):
+        for btn in row:
+            m = re.match(r"^qsv:(\d+):", btn.callback_data or "")
+            if m:
+                sid = int(m.group(1))
+    # 2) por mensaje, 3) por file_id (siempre dentro de este grupo)
+    if sid is None:
+        cur = await db.conn.execute("SELECT id FROM quote_stickers WHERE group_id=? AND message_id=?",
+                                    (chat.id, target.message_id))
+        row = await cur.fetchone()
+        if row is None:
+            cur = await db.conn.execute("SELECT id FROM quote_stickers WHERE group_id=? AND file_id=? LIMIT 1",
+                                        (chat.id, target.sticker.file_id))
+            row = await cur.fetchone()
+        sid = row["id"] if row else None
+    if sid is not None:
+        cur = await db.conn.execute("SELECT id FROM quote_stickers WHERE id=? AND group_id=?", (sid, chat.id))
+        if await cur.fetchone() is None:
+            sid = None
+    if sid is None:
+        await message.reply_text(error("Ese sticker no está guardado en la base de CEO."))
+        return
+    await db.conn.execute("DELETE FROM quote_sticker_votes WHERE sticker_id=?", (sid,))
+    await db.conn.execute("DELETE FROM quote_stickers WHERE id=?", (sid,))
+    await db.conn.commit()
+    for msg in (target, message):
+        try:
+            await msg.delete()
+        except TelegramError as exc:
+            logger.warning("/q d: no pude borrar el mensaje %s: %s", msg.message_id, exc)
+    try:
+        sent = await context.bot.send_message(chat.id, "🗑️ Sticker eliminado.")
+    except TelegramError:
+        return
+    if context.job_queue:
+        async def _cleanup(ctx):
+            try:
+                await ctx.bot.delete_message(chat.id, sent.message_id)
+            except TelegramError:
+                pass
+        context.job_queue.run_once(_cleanup, 5)
+
+
 async def q_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     chat = update.effective_chat
     bot = context.bot
+
+    if context.args and context.args[0].lower() == "d":
+        await _delete_saved_sticker(update, context)
+        return
 
     target = message.reply_to_message
     if not target:

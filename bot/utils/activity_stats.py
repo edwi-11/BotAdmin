@@ -90,7 +90,7 @@ async def track_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
-async def _run_resets_if_needed(db: Database) -> None:
+async def _run_resets_if_needed(db: Database, context: ContextTypes.DEFAULT_TYPE | None = None) -> None:
     today = dt.date.today()
     iso_year, iso_week, _ = today.isocalendar()
     day_key = today.isoformat()
@@ -102,6 +102,16 @@ async def _run_resets_if_needed(db: Database) -> None:
         logger.info("Ranking de actividad: reiniciados los mensajes de HOY (%d filas).", changed)
 
     if await db.get_meta(_META_WEEKLY) != week_key:
+        # Antes de borrar los contadores semanales, se mandan (sin duplicar) el resumen
+        # y el Top BRB de la semana que termina, por si el bot estuvo apagado el domingo.
+        if context is not None:
+            ended = await db.get_meta(_META_WEEKLY)
+            if ended:
+                from utils.weekly_summary import send_weekly_reports
+                try:
+                    await send_weekly_reports(context, ended)
+                except Exception:  # noqa: BLE001
+                    logger.exception("No se pudieron mandar los reportes semanales pendientes.")
         changed = await db.reset_weekly_activity()
         await db.set_meta(_META_WEEKLY, week_key)
         logger.info("Ranking de actividad: reiniciados los mensajes de esta SEMANA (%d filas).", changed)
@@ -109,7 +119,7 @@ async def _run_resets_if_needed(db: Database) -> None:
 
 async def _reset_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     db: Database = context.application.bot_data["db"]
-    await _run_resets_if_needed(db)
+    await _run_resets_if_needed(db, context)
 
 
 def schedule_activity_resets(application: Application) -> None:

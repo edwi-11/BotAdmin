@@ -79,8 +79,16 @@ async def _record_brb_time(db: Database, record: AfkRecord) -> None:
         logger.exception("No se pudo guardar el tiempo BRB de %s", record.user_id)
 
 
+def _brb_keyboard(scope: str):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("• 📍 GRUPO •" if scope == "group" else "📍 GRUPO", callback_data="brbtop_g"),
+        InlineKeyboardButton("• 🌎 GLOBAL •" if scope == "global" else "🌎 GLOBAL", callback_data="brbtop_w"),
+    ]])
+
+
 async def top_brb_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """`top BRB` o /topbrb: imagen + mensaje con el TOP 10 de tiempo acumulado en BRB del grupo."""
+    """`top BRB` o /topbrb: imagen con el TOP 10 de tiempo acumulado en BRB (botones GRUPO / GLOBAL)."""
     from utils.brb_image import build_brb_image  # import perezoso: Pillow solo al usarlo
 
     chat, message = update.effective_chat, update.effective_message
@@ -93,7 +101,30 @@ async def top_brb_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if result is None:
         await message.reply_text("Todavía nadie tiene tiempo acumulado en BRB en este grupo.")
         return
-    await message.reply_photo(photo=result.photo, caption=result.caption)
+    await message.reply_photo(photo=result.photo, caption=result.caption, reply_markup=_brb_keyboard("group"))
+
+
+async def top_brb_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Botones GRUPO / GLOBAL de /topbrb: editan la misma imagen."""
+    from telegram import InputMediaPhoto
+    from telegram.error import BadRequest
+    from utils.brb_image import build_brb_image
+
+    query = update.callback_query
+    scope = "global" if (query.data or "").endswith("_w") else "group"
+    result = await build_brb_image(context.bot, _get_db(context), update.effective_chat, _get_cache(context), scope)
+    if result is None:
+        await query.answer("Todavía no hay tiempo acumulado en BRB.", show_alert=True)
+        return
+    try:
+        await query.edit_message_media(
+            media=InputMediaPhoto(result.photo, filename=f"top_brb_{scope}.png", caption=result.caption),
+            reply_markup=_brb_keyboard(scope),
+        )
+    except BadRequest as exc:
+        if "not modified" not in str(exc).lower():
+            logger.warning("No se pudo editar el top BRB: %s", exc)
+    await query.answer()
 
 
 async def _is_afk_enabled_here(db: Database, chat) -> bool:

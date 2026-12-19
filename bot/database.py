@@ -66,6 +66,17 @@ CREATE TABLE IF NOT EXISTS brb_stats (
     PRIMARY KEY (group_id, user_id)
 );
 
+-- BRB semanal (independiente del histórico brb_stats): se reinicia cada semana
+-- junto con week_messages, DESPUÉS de mandar el Top BRB semanal.
+CREATE TABLE IF NOT EXISTS brb_weekly_stats (
+    group_id      INTEGER NOT NULL,
+    user_id       INTEGER NOT NULL,
+    total_seconds INTEGER NOT NULL DEFAULT 0,
+    brb_count     INTEGER NOT NULL DEFAULT 0,
+    updated_at    INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS group_settings (
     group_id         INTEGER PRIMARY KEY,
     welcome_enabled  INTEGER NOT NULL DEFAULT 1,
@@ -1422,6 +1433,17 @@ class Database:
             """,
             (group_id, user_id, int(seconds), int(time.time())),
         )
+        await self.conn.execute(
+            """
+            INSERT INTO brb_weekly_stats (group_id, user_id, total_seconds, brb_count, updated_at)
+            VALUES (?, ?, ?, 1, ?)
+            ON CONFLICT(group_id, user_id) DO UPDATE SET
+                total_seconds = total_seconds + excluded.total_seconds,
+                brb_count = brb_count + 1,
+                updated_at = excluded.updated_at
+            """,
+            (group_id, user_id, int(seconds), int(time.time())),
+        )
         await self.conn.commit()
 
     async def get_brb_top(self, group_id: int, limit: int = 10) -> list[tuple[int, Optional[str], Optional[str], int]]:
@@ -1430,6 +1452,43 @@ class Database:
             """
             SELECT b.user_id, u.username, u.first_name, b.total_seconds
             FROM brb_stats b LEFT JOIN users u ON u.user_id = b.user_id
+            WHERE b.group_id = ? AND b.total_seconds > 0
+            ORDER BY b.total_seconds DESC, b.user_id ASC LIMIT ?
+            """,
+            (group_id, limit),
+        )
+        return [(r["user_id"], r["username"], r["first_name"], r["total_seconds"]) for r in await cursor.fetchall()]
+
+    async def get_brb_top_global(self, limit: int = 10) -> list[tuple[int, Optional[str], Optional[str], int]]:
+        """BRB global: suma de todos los grupos registrados, por ID de Telegram."""
+        cursor = await self.conn.execute(
+            """
+            SELECT b.user_id, u.username, u.first_name, SUM(b.total_seconds) AS secs
+            FROM brb_stats b LEFT JOIN users u ON u.user_id = b.user_id
+            WHERE b.group_id IN (SELECT group_id FROM known_groups)
+            GROUP BY b.user_id HAVING secs > 0
+            ORDER BY secs DESC, b.user_id ASC LIMIT ?
+            """,
+            (limit,),
+        )
+        return [(r["user_id"], r["username"], r["first_name"], r["secs"]) for r in await cursor.fetchall()]
+
+    async def get_brb_totals_global(self, user_ids: list[int]) -> dict[int, int]:
+        if not user_ids:
+            return {}
+        marks = ",".join("?" * len(user_ids))
+        cursor = await self.conn.execute(
+            f"SELECT user_id, SUM(total_seconds) AS s FROM brb_stats WHERE group_id IN "
+            f"(SELECT group_id FROM known_groups) AND user_id IN ({marks}) GROUP BY user_id",
+            tuple(user_ids),
+        )
+        return {r["user_id"]: r["s"] for r in await cursor.fetchall()}
+
+    async def get_brb_weekly_top(self, group_id: int, limit: int = 10) -> list[tuple[int, Optional[str], Optional[str], int]]:
+        cursor = await self.conn.execute(
+            """
+            SELECT b.user_id, u.username, u.first_name, b.total_seconds
+            FROM brb_weekly_stats b LEFT JOIN users u ON u.user_id = b.user_id
             WHERE b.group_id = ? AND b.total_seconds > 0
             ORDER BY b.total_seconds DESC, b.user_id ASC LIMIT ?
             """,
@@ -2059,6 +2118,48 @@ class Database:
         rows = await cursor.fetchall()
         return [_row_to_activity_entry(r) for r in rows]
 
+    async def get_activity_ranking_global(self, period: str, limit: int = 10) -> list[ActivityEntry]:
+        """Ranking GLOBAL: suma por ID de Telegram en todos los grupos registrados."""
+        col = self._ACTIVITY_PERIOD_COLUMNS.get(period, "total_messages")
+        cursor = await self.conn.execute(
+            f"""
+            SELECT a.user_id,
+                   (SELECT username FROM activity_stats x WHERE x.user_id = a.user_id ORDER BY updated_at DESC LIMIT 1) AS username,
+                   (SELECT first_name FROM activity_stats x WHERE x.user_id = a.user_id ORDER BY updated_at DESC LIMIT 1) AS first_name,
+                   (SELECT last_name FROM activity_stats x WHERE x.user_id = a.user_id ORDER BY updated_at DESC LIMIT 1) AS last_name,
+                   SUM(total_messages) AS total_messages, SUM(today_messages) AS today_messages,
+                   SUM(week_messages) AS week_messages, MAX(last_message_date) AS last_message_date
+            FROM activity_stats a
+            WHERE a.chat_id IN (SELECT group_id FROM known_groups)
+            GROUP BY a.user_id HAVING SUM({col}) > 0
+            ORDER BY SUM({col}) DESC, a.user_id ASC LIMIT ?
+            """,
+            (limit,),
+        )
+        return [_row_to_activity_entry(r) for r in await cursor.fetchall()]
+
+    async def get_activity_total_global(self, period: str) -> int:
+        col = self._ACTIVITY_PERIOD_COLUMNS.get(period, "total_messages")
+        cursor = await self.conn.execute(
+            f"SELECT COALESCE(SUM({col}), 0) AS t FROM activity_stats WHERE chat_id IN (SELECT group_id FROM known_groups)"
+        )
+        return int((await cursor.fetchone())["t"])
+
+    async def get_user_group_activity(self, user_id: int) -> list[tuple[int, str, int, int, int]]:
+        """(chat_id, título, mensajes, posición, usuarios activos) por grupo, de mayor a menor actividad."""
+        cursor = await self.conn.execute(
+            """
+            SELECT a.chat_id, COALESCE(k.title, CAST(a.chat_id AS TEXT)) AS title, a.total_messages AS msgs,
+                   1 + (SELECT COUNT(*) FROM activity_stats b WHERE b.chat_id = a.chat_id AND b.total_messages > a.total_messages) AS pos,
+                   (SELECT COUNT(*) FROM activity_stats b WHERE b.chat_id = a.chat_id AND b.total_messages > 0) AS members
+            FROM activity_stats a JOIN known_groups k ON k.group_id = a.chat_id
+            WHERE a.user_id = ? AND a.total_messages > 0
+            ORDER BY a.total_messages DESC, a.chat_id ASC
+            """,
+            (user_id,),
+        )
+        return [(r["chat_id"], r["title"], r["msgs"], r["pos"], r["members"]) for r in await cursor.fetchall()]
+
     async def get_activity_entry(self, chat_id: int, user_id: int) -> Optional[ActivityEntry]:
         """Fila de actividad de un usuario puntual en un grupo (usado por
         /info), sin tener que traer todo el ranking."""
@@ -2092,6 +2193,7 @@ class Database:
     async def reset_weekly_activity(self) -> int:
         cursor = await self.conn.execute("UPDATE activity_stats SET week_messages = 0 WHERE week_messages != 0")
         await self.conn.execute("UPDATE weekly_new_members SET count = 0, updated_at = ? WHERE count != 0", (int(time.time()),))
+        await self.conn.execute("DELETE FROM brb_weekly_stats")
         await self.conn.commit()
         return cursor.rowcount
 
