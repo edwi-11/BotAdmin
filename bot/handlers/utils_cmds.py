@@ -1,6 +1,6 @@
 """
 handlers/utils_cmds.py
-Comandos: /del /id /ping /info /pin /npin /send
+Comandos: /del /id /ping /info /descripcion /deldescripcion /pin /npin /send
 """
 from __future__ import annotations
 
@@ -133,36 +133,47 @@ async def info_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     else:
         target_id, target_name, target_username = resolved.user_id, resolved.display_name, resolved.username
 
-    status_text = "Desconocido"
-    if chat.type in ("group", "supergroup"):
-        member = await context.bot.get_chat_member(chat.id, target_id)
-        status_map = {
-            ChatMemberStatus.OWNER: "👑 Propietario",
-            ChatMemberStatus.ADMINISTRATOR: "🛡 Administrador",
-            ChatMemberStatus.MEMBER: "👤 Miembro",
-            ChatMemberStatus.RESTRICTED: "🔇 Restringido",
-            ChatMemberStatus.LEFT: "🚪 Fuera del grupo",
-            ChatMemberStatus.BANNED: "🔨 Baneado",
-        }
-        status_text = status_map.get(member.status, str(member.status))
-        if is_owner(target_id):
-            status_text = "👑 Propietario del bot"
-
+    groups = await db.count_user_groups(target_id)
+    desc = await db.get_user_description(target_id)
     lines = [
         "*ℹ️ Información del usuario*",
-        f"👤 Nombre: {mention(target_id, target_name)}",
-        f"🔢 ID: `{target_id}`",
+        f"👤 Usuario: {mention(target_id, target_name)}",
         f"📛 Username: {escape_md('@' + target_username) if target_username else 'No tiene'}",
-        f"📌 Estado: {escape_md(status_text)}",
+        f"🔢 ID: `{target_id}`",
+        f"👥 Grupos: {groups}",
     ]
-
-    if chat.type in ("group", "supergroup"):
-        entry = await db.get_activity_entry(chat.id, target_id)
-        total_messages = entry.total_messages if entry else 0
-        lines.append(f"🎖 Insignia: {escape_md(get_activity_title(total_messages))}")
-        lines.append(f"💬 Mensajes en el grupo: {total_messages}")
+    if desc:
+        lines.append(f"📝 Descripción: {escape_md(desc)}")
 
     await message.reply_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN_V2)
+
+
+_DESC_MAX = 200
+
+
+async def descripcion_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/descripcion <texto>: cada usuario pone su propia descripción (se ve en /info)."""
+    message, user = update.effective_message, update.effective_user
+    text = " ".join(_text_after_command(message).split())  # sin saltos de línea ni espacios dobles
+    if not text:
+        await message.reply_text(
+            "Uso: /descripcion <texto> (máx. 200 caracteres).\nPara quitarla: /deldescripcion")
+        return
+    if len(text) > _DESC_MAX:
+        await message.reply_text(error(f"Tu descripción es muy larga ({len(text)}/{_DESC_MAX} caracteres)."))
+        return
+    if "@" in text or "t.me" in text.lower() or "http" in text.lower() or "www." in text.lower():
+        await message.reply_text(error("La descripción no puede llevar enlaces ni @menciones."))
+        return
+    await _get_db(context).set_user_description(user.id, text)
+    await message.reply_text("✅ Descripción guardada. Se verá en tu /info.")
+
+
+async def deldescripcion_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/deldescripcion: elimina tu descripción."""
+    removed = await _get_db(context).delete_user_description(update.effective_user.id)
+    await update.effective_message.reply_text(
+        "🗑️ Descripción eliminada." if removed else "No tenías ninguna descripción.")
 
 
 def _text_after_command(message) -> str:
