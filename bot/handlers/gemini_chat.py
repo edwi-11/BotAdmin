@@ -62,6 +62,7 @@ _TRIGGER_RE = re.compile(r"^\s*ceo\b[\s,:.\-]*", re.IGNORECASE)
 # Si justo después viene la palabra "audio", el resto se convierte en nota
 # de voz en vez de responderse como texto: "ceo audio: <texto>".
 _AUDIO_RE = re.compile(r"^audio\b[\s,:.\-]*", re.IGNORECASE)
+_IMAGE_RE = re.compile(r"^(imagen|imágen|dibuja|dibújame)\b[\s,:.\-]*", re.IGNORECASE)
 
 _SYSTEM_PROMPT = (
     "Eres un integrante más de un grupo de Telegram, no un asistente corporativo ni "
@@ -279,6 +280,13 @@ async def ceo_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if audio_match:
         text_to_speak = remainder[audio_match.end():].strip()
         await _handle_audio_request(update, context, text_to_speak)
+        return
+
+    # ¿Pidieron una imagen? ("ceo imagen una flor"): solo administradores, ver handlers/ceo_imagen.py
+    image_match = _IMAGE_RE.match(remainder)
+    if image_match:
+        from handlers.ceo_imagen import handle_image_request
+        await handle_image_request(update, context, remainder[image_match.end():])
         return
 
     # ¿Es una orden de moderación en lenguaje natural ("CEO banealo",

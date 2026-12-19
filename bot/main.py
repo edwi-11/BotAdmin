@@ -81,6 +81,7 @@ from handlers.cleanup import (
 )
 from handlers.filters_words import check_banned_words, try_consume_pending_words, words_menu_callback
 from handlers.free import free_command, freelist_command, unfree_command
+from handlers.ceo_imagen import imagen_command
 from handlers.gemini_chat import ceo_trigger, resumen_command
 from handlers.kang import kang_command
 from handlers.wa_stickers import wasticker_command
@@ -219,6 +220,7 @@ BOT_COMMANDS = [
     BotCommand("stickerid", "Ver el file_id de un sticker (respondiendo a él)"),
     BotCommand("id", "Ver tu ID o el de a quien respondas"),
     BotCommand("info", "Ver información de un usuario"),
+    BotCommand("imagen", "Generar una imagen con IA (solo admins)"),
     BotCommand("descripcion", "Poner tu descripción (se ve en /info)"),
     BotCommand("deldescripcion", "Eliminar tu descripción"),
     BotCommand("ping", "Ver la latencia del bot"),
@@ -847,6 +849,7 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("antiraid", antiraid_command))
     application.add_handler(CommandHandler("recuperar", recuperar_command))
     application.add_handler(CommandHandler("resumen", resumen_command))
+    application.add_handler(CommandHandler("imagen", imagen_command))
     application.add_handler(CommandHandler("cancelar", cancelar_command))
 
     # --- Votaciones (handlers/votaciones.py) ---
