@@ -149,6 +149,8 @@ from handlers.utils_cmds import (
     del_command,
     id_command,
     info_command,
+    descripcion_command,
+    deldescripcion_command,
     npin_command,
     pin_command,
     ping_command,
@@ -217,6 +219,8 @@ BOT_COMMANDS = [
     BotCommand("stickerid", "Ver el file_id de un sticker (respondiendo a él)"),
     BotCommand("id", "Ver tu ID o el de a quien respondas"),
     BotCommand("info", "Ver información de un usuario"),
+    BotCommand("descripcion", "Poner tu descripción (se ve en /info)"),
+    BotCommand("deldescripcion", "Eliminar tu descripción"),
     BotCommand("ping", "Ver la latencia del bot"),
     BotCommand("horoscopo", "Ver tu horóscopo del día"),
     BotCommand("pin", "Fijar el mensaje respondido (sin notificar)"),
@@ -776,6 +780,8 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("stickerid", stickerid_command))
     application.add_handler(CommandHandler("id", id_command))
     application.add_handler(CommandHandler("info", info_command))
+    application.add_handler(CommandHandler("descripcion", descripcion_command))
+    application.add_handler(CommandHandler("deldescripcion", deldescripcion_command))
     application.add_handler(CommandHandler("ping", ping_command))
     application.add_handler(CommandHandler("horoscopo", horoscopo_command))
     application.add_handler(CommandHandler("pin", pin_command))

@@ -77,6 +77,13 @@ CREATE TABLE IF NOT EXISTS brb_weekly_stats (
     PRIMARY KEY (group_id, user_id)
 );
 
+-- Descripción personal que cada usuario se pone con /descripcion (se muestra en /info).
+CREATE TABLE IF NOT EXISTS user_descriptions (
+    user_id    INTEGER PRIMARY KEY,
+    text       TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS group_settings (
     group_id         INTEGER PRIMARY KEY,
     welcome_enabled  INTEGER NOT NULL DEFAULT 1,
@@ -2159,6 +2166,30 @@ class Database:
             (user_id,),
         )
         return [(r["chat_id"], r["title"], r["msgs"], r["pos"], r["members"]) for r in await cursor.fetchall()]
+
+    async def count_user_groups(self, user_id: int) -> int:
+        """En cuántos grupos registrados del bot se ha visto a este usuario."""
+        cursor = await self.conn.execute(
+            "SELECT COUNT(DISTINCT chat_id) AS n FROM activity_stats "
+            "WHERE user_id = ? AND chat_id IN (SELECT group_id FROM known_groups)", (user_id,))
+        return int((await cursor.fetchone())["n"])
+
+    async def get_user_description(self, user_id: int) -> Optional[str]:
+        cursor = await self.conn.execute("SELECT text FROM user_descriptions WHERE user_id = ?", (user_id,))
+        row = await cursor.fetchone()
+        return row["text"] if row else None
+
+    async def set_user_description(self, user_id: int, text: str) -> None:
+        await self.conn.execute(
+            "INSERT INTO user_descriptions (user_id, text, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+            (user_id, text, int(time.time())))
+        await self.conn.commit()
+
+    async def delete_user_description(self, user_id: int) -> bool:
+        cursor = await self.conn.execute("DELETE FROM user_descriptions WHERE user_id = ?", (user_id,))
+        await self.conn.commit()
+        return cursor.rowcount > 0
 
     async def get_activity_entry(self, chat_id: int, user_id: int) -> Optional[ActivityEntry]:
         """Fila de actividad de un usuario puntual en un grupo (usado por
