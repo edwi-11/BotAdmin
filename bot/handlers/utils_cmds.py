@@ -151,29 +151,46 @@ async def info_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 _DESC_MAX = 200
 
 
+def _desc_target(update: Update):
+    """Usuario al que se le pone/quita la descripción: el del mensaje respondido o, si no hay, uno mismo."""
+    reply = update.effective_message.reply_to_message
+    if reply is not None and reply.from_user is not None:
+        return reply.from_user
+    return update.effective_user
+
+
 async def descripcion_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/descripcion <texto>: cada usuario pone su propia descripción (se ve en /info)."""
-    message, user = update.effective_message, update.effective_user
+    """/descripcion <texto>: pone la descripción que se ve en /info. Cualquier usuario puede usarlo,
+    sobre sí mismo o respondiendo al mensaje de otro usuario."""
+    message = update.effective_message
+    target = _desc_target(update)
+    if target.is_bot:
+        await message.reply_text(error("No se puede poner descripción a un bot."))
+        return
     text = " ".join(_text_after_command(message).split())  # sin saltos de línea ni espacios dobles
     if not text:
         await message.reply_text(
-            "Uso: /descripcion <texto> (máx. 200 caracteres).\nPara quitarla: /deldescripcion")
+            "Uso: /descripcion <texto> (máx. 200 caracteres). Respondiendo a alguien se la pones a esa persona.\n"
+            "Para quitarla: /deldescripcion")
         return
     if len(text) > _DESC_MAX:
-        await message.reply_text(error(f"Tu descripción es muy larga ({len(text)}/{_DESC_MAX} caracteres)."))
+        await message.reply_text(error(f"La descripción es muy larga ({len(text)}/{_DESC_MAX} caracteres)."))
         return
-    if "@" in text or "t.me" in text.lower() or "http" in text.lower() or "www." in text.lower():
-        await message.reply_text(error("La descripción no puede llevar enlaces ni @menciones."))
+    if "t.me" in text.lower() or "http" in text.lower() or "www." in text.lower():
+        await message.reply_text(error("La descripción no puede llevar enlaces."))
         return
-    await _get_db(context).set_user_description(user.id, text)
-    await message.reply_text("✅ Descripción guardada. Se verá en tu /info.")
+    db = _get_db(context)
+    await db.upsert_user(target.id, target.username, target.first_name)
+    await db.set_user_description(target.id, text)
+    await message.reply_text("✅ Descripción guardada. Se verá en /info.")
 
 
 async def deldescripcion_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/deldescripcion: elimina tu descripción."""
-    removed = await _get_db(context).delete_user_description(update.effective_user.id)
+    """/deldescripcion: elimina la descripción propia o, respondiendo a alguien, la de esa persona."""
+    target = _desc_target(update)
+    removed = await _get_db(context).delete_user_description(target.id)
     await update.effective_message.reply_text(
-        "🗑️ Descripción eliminada." if removed else "No tenías ninguna descripción.")
+        "🗑️ Descripción eliminada." if removed else "Esa persona no tiene ninguna descripción.")
 
 
 def _text_after_command(message) -> str:
