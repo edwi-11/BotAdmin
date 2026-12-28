@@ -44,6 +44,7 @@ from handlers.ads_client import (
     publicidad_command,
     try_consume_ad_input,
 )
+from handlers.channel_subs import init_channel_subs, register_channel_subs
 from handlers.ads_support import ayuda_command, support_callback, try_consume_support_input
 from handlers.recurring import load_all_recurring_jobs
 from services.ads_subscriptions import init_ads
@@ -55,6 +56,7 @@ COMMANDS = [
     BotCommand("start", "Menú de publicidad"),
     BotCommand("publicidad", "Contratar y administrar tu publicidad"),
     BotCommand("ayuda", "Contactar a soporte"),
+    BotCommand("tutorial", "Cómo pagar"),
 ]
 
 
@@ -63,6 +65,7 @@ async def post_init(application) -> None:
     await db.connect()
     application.bot_data["db"] = db
     await init_ads(application, db, ads_cfg)
+    await init_channel_subs(application, db)
     await application.bot.set_my_commands(COMMANDS)
     # Solo los anuncios contratados: el bot de moderación carga los recurrentes normales.
     await load_all_recurring_jobs(application, db, ads=True)
@@ -113,6 +116,7 @@ def main() -> None:
         .post_shutdown(post_shutdown)
         .build()
     )
+    register_channel_subs(application)  # suscripciones a canales (independiente de publicidad)
     application.add_handler(CommandHandler("start", start_command))
     application.add_handler(CommandHandler("publicidad", publicidad_command))
     application.add_handler(CommandHandler("panelads", panelads_command))

@@ -59,7 +59,7 @@ class PayPalProvider(PaymentProvider):
             "intent": "CAPTURE",
             "purchase_units": [{
                 "reference_id": order["order_code"], "custom_id": order["order_code"],
-                "description": "Publicidad en Telegram",
+                "description": (order.get("concept") or "Publicidad en Telegram")[:127],
                 "amount": {"currency_code": "USD", "value": value},
             }],
             "payment_source": {"paypal": {"experience_context": {
