@@ -101,6 +101,7 @@ async def _home(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         [B(f"📝 Aprobar anuncios ({st['pending_ads']})", callback_data="adm:ads:0")],
         [B("🚫 Suspender usuarios", callback_data="adm:cl:0"), B("⏸ Pausar publicidad", callback_data="adm:cp:0")],
         [B("⚙️ Configuración", callback_data="adm:cfg")],
+        [B("🖼 Descripción y multimedia", callback_data="chs:a:pr:ads")],
         [B("🔙 Menú de publicidad", callback_data="ad:home")],
     ]
     await _edit(update, "🛠 <b>Panel administrativo · Publicidad</b>", K(rows))

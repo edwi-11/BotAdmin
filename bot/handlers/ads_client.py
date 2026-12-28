@@ -21,6 +21,7 @@ from telegram.constants import ChatType
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
+from handlers.channel_subs import send_promo
 from handlers.recurring import _extract_content, _send_content
 from payments import PaymentError
 from services.ads_subscriptions import AdsService, fmt_dt, fmt_interval, format_amount
@@ -482,7 +483,10 @@ async def _ads_dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await _ans(q, "Este método aún no está configurado por el administrador.", show_alert=True)
     elif action == "buy":
         text, kb = await _plans_view(svc, 0)
-        await _show(update, text, kb)
+        if await send_promo(context, update.effective_chat.id, "ads"):
+            await update.effective_chat.send_message(text, parse_mode="HTML", reply_markup=kb)
+        else:
+            await _show(update, text, kb)
     elif action == "renew":  # ad:renew:<sub_id>
         sub_id = int(parts[2])
         if await _own_sub(svc, sub_id, user.id) is None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 import time
 
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K, LabeledPrice, Update
@@ -114,8 +115,62 @@ async def _save_draft(svc, draft: dict) -> None:
                           cid, name, m * MONTH, usd, stars)
 
 
+# ------------------------------------------------------------------ descripción y multimedia
+async def send_promo(context, chat_id: int, key: str) -> bool:
+    """Envía la presentación configurada. False si no hay ninguna."""
+    promo = await _svc(context).one("SELECT * FROM chs_promo WHERE key=?", key)
+    if not promo or not (promo["text"] or promo["file_id"]):
+        return False
+    text, media = promo["text"], promo["media"]
+    try:
+        if not media:
+            await context.bot.send_message(chat_id, text, parse_mode="HTML")
+            return True
+        send = getattr(context.bot, f"send_{media}")          # photo | video | animation | document
+        fits = len(html.unescape(re.sub(r"<[^>]+>", "", text)).encode("utf-16-le")) // 2 <= 1024
+        await send(chat_id, promo["file_id"], caption=(text or None) if fits else None, parse_mode="HTML")
+        if not fits:
+            await context.bot.send_message(chat_id, text, parse_mode="HTML")
+        return True
+    except TelegramError:
+        logger.exception("No pude enviar la presentación %s", key)
+        return False
+
+
+async def _promo_panel(update, context, key: str) -> None:
+    promo = await _svc(context).one("SELECT * FROM chs_promo WHERE key=?", key) or {}
+    title = "publicidad" if key == "ads" else "este canal"
+    rows = [[B("✏️ Cambiar", callback_data=f"chs:a:prset:{key}"),
+             B("👁 Vista previa", callback_data=f"chs:a:prv:{key}")],
+            [B("🗑 Quitar texto", callback_data=f"chs:a:prdt:{key}"),
+             B("🗑 Quitar multimedia", callback_data=f"chs:a:prdm:{key}")],
+            _back("adm:home" if key == "ads" else f"chs:a:c:{key}")]
+    await _show(update, f"🖼 <b>Presentación de {title}</b>\n\n"
+                        f"Descripción: {'✅' if promo.get('text') else 'sin definir'}\n"
+                        f"Multimedia: {'✅' if promo.get('file_id') else 'sin definir'}", rows)
+
+
+async def _save_promo(svc, key: str, msg) -> None:
+    media = file_id = None
+    if msg.photo:
+        media, file_id = "photo", msg.photo[-1].file_id
+    else:
+        for kind in ("animation", "video", "document"):
+            if getattr(msg, kind):
+                media, file_id = kind, getattr(msg, kind).file_id
+                break
+    text = (msg.text_html if msg.text else msg.caption_html if msg.caption else "") or ""
+    if not text and not file_id:
+        raise ValueError("Envía texto, foto, video, GIF o archivo.")
+    await svc.run("INSERT OR IGNORE INTO chs_promo (key) VALUES (?)", key)
+    if text:
+        await svc.run("UPDATE chs_promo SET text=? WHERE key=?", text, key)
+    if file_id:
+        await svc.run("UPDATE chs_promo SET media=?, file_id=? WHERE key=?", media, file_id, key)
+
+
 # ------------------------------------------------------------------ compra
-async def show_channel(update, context, cid: int) -> None:
+async def show_channel(update, context, cid: int, promo: bool = False) -> None:
     svc = _svc(context)
     ch = await svc.channel(cid)
     if not ch or not ch["active"]:
@@ -128,6 +183,9 @@ async def show_channel(update, context, cid: int) -> None:
     if ch["trial_active"] and not await svc.trial_used(cid, update.effective_user.id):
         rows.append([B(f"🧪 Prueba · {fmt_secs(ch['trial_secs'])}", callback_data=f"chs:pl:{cid}:t")])
     text = f"🔐 <b>{h(ch['name'])}</b>\n\n" + ("Elige un plan:" if rows else "Aún no hay planes disponibles.")
+    if promo and await send_promo(context, update.effective_chat.id, str(cid)):
+        await update.effective_chat.send_message(text, parse_mode="HTML", reply_markup=K(rows) if rows else None)
+        return
     await _show(update, text, rows)
 
 
@@ -144,7 +202,7 @@ async def show_methods(update, context, cid: int, pid: str) -> None:
             return await show_channel(update, context, cid)
         name, secs, usd, stars = plan["name"], plan["secs"], plan["usd"], plan["stars"]
     rows = [[B(NAMES[m], callback_data=f"chs:pay:{cid}:{pid}:{m}")] for m in svc.channel_methods(ch, usd, stars)]
-    rows.append(_back(f"chs:ch:{cid}"))
+    rows.append(_back(f"chs:bk:{cid}"))
     await _show(update, f"<b>{h(ch['name'])}</b> — {h(name)} ({fmt_secs(secs)})\n"
                         f"Precio: {usd:g} USD / {stars} ⭐\n\nMétodo de pago:", rows)
 
@@ -175,7 +233,7 @@ async def pay(update, context, cid: int, pid: str, method: str) -> None:
             return
         prepared = await svc.providers[method].prepare(order, svc.cfg, svc, context.bot)
     except PaymentError as exc:
-        await _show(update, f"❌ {h(str(exc))}", [_back(f"chs:ch:{cid}")])
+        await _show(update, f"❌ {h(str(exc))}", [_back(f"chs:bk:{cid}")])
         return
     rows = [[B(label, url=url)] for label, url in prepared.buttons]
     rows.append([B("🔄 Verificar pago", callback_data=f"chs:v:{order['id']}")])
@@ -237,7 +295,7 @@ async def start_deeplink(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         arg = (context.args or [""])[0].removeprefix("canal_")
         if arg.isdigit():
             context.user_data.pop(STATE, None)
-            await show_channel(update, context, int(arg))
+            await show_channel(update, context, int(arg), promo=True)
     raise ApplicationHandlerStop
 
 
@@ -255,7 +313,8 @@ async def _channel_list(update, context, action: str, title: str, extra: list | 
 
 async def _home(update, context) -> None:
     await _channel_list(update, context, "c", "🛠 <b>Suscripciones a canales</b>", [
-        [B("➕ Agregar canal", callback_data="chs:a:add")], [B("🎬 Tutoriales", callback_data="chs:a:tuto")]])
+        [B("➕ Agregar canal", callback_data="chs:a:add")],
+        [B("🖼 Descripción de publicidad", callback_data="chs:a:pr:ads")], [B("🎬 Tutoriales", callback_data="chs:a:tuto")]])
 
 
 async def _tuto(update, context) -> None:
@@ -297,6 +356,7 @@ async def _channel_panel(update, context, cid: int) -> None:
         [B(("✅ " if m in enabled else "❌ ") + NAMES[m], callback_data=f"chs:a:m:{cid}:{m}") for m in METHODS[2:]],
         [B(f"⏱ Enlace: {ch['link_hours']} h", callback_data=cb("hours")),
          B("🔗 Link de compra", callback_data=cb("lk"))],
+        [B("🖼 Descripción y multimedia", callback_data=f"chs:a:pr:{cid}")],
         [B("👥 Suscripciones", callback_data=f"chs:a:subs:{cid}:0"),
          B("🧾 Transacciones", callback_data=f"chs:a:tx:{cid}:0")],
         [B("📊 Estadísticas", callback_data=cb("st")), B("🔍 Permisos", callback_data=cb("perm"))],
@@ -393,6 +453,7 @@ async def _stats(update, context, cid: int) -> None:
 
 
 PROMPTS = {
+    "promo": "Envía la descripción, una foto/video/GIF/archivo, o ambos en un solo mensaje (con pie de texto).",
     "pk": "Envía el precio de <b>1 mes</b> así:\n<code>10 | 500</code>\n(USD | Stars)",
     "pkd": "Envía los descuentos para 2 y 3 meses, por ejemplo:\n<code>10 | 15</code>",
     "pkm": "Envía el precio total de ese plan así:\n<code>18 | 900</code>\n(USD | Stars)",
@@ -435,6 +496,20 @@ async def admin_callback(update, context, parts: list[str]) -> None:
         elif action == "rev" and not await svc.revoke_sub(sid):
             await update.effective_chat.send_message("Acceso revocado; no pude expulsarlo aún, reintentaré.")
         return await _sub_panel(update, context, sid)
+
+    if action in ("pr", "prset", "prv", "prdt", "prdm"):
+        key = args[0]
+        if action == "prset":
+            return await _ask(update, context, "promo", key=key)
+        if action == "prv":
+            if not await send_promo(context, update.effective_chat.id, key):
+                await update.effective_chat.send_message("Todavía no hay nada que mostrar.")
+            return
+        if action == "prdt":
+            await svc.run("UPDATE chs_promo SET text='' WHERE key=?", key)
+        elif action == "prdm":
+            await svc.run("UPDATE chs_promo SET media=NULL, file_id=NULL WHERE key=?", key)
+        return await _promo_panel(update, context, key)
 
     cid = int(args[0])
     ch = await svc.channel(cid)
@@ -519,6 +594,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if kind == "a":
         await admin_callback(update, context, parts[1:])
     elif kind == "ch":
+        await show_channel(update, context, int(parts[1]), promo=True)
+    elif kind == "bk":
         await show_channel(update, context, int(parts[1]))
     elif kind == "pl":
         await show_methods(update, context, int(parts[1]), parts[2])
@@ -539,6 +616,10 @@ async def _apply_input(update, context, st: dict) -> None:
     svc, msg = _svc(context), update.effective_message
     action, cid = st["a"], st.get("cid")
     text = (msg.text or "").strip()
+    if action == "promo":
+        await _save_promo(svc, st["key"], msg)
+        await msg.reply_text("✅ Guardado.")
+        return await _promo_panel(update, context, st["key"])
     if action == "tv":
         if msg.video:
             file_id, media = msg.video.file_id, "video"

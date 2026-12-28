@@ -98,6 +98,12 @@ CREATE TABLE IF NOT EXISTS chs_subs (
     reminded INTEGER NOT NULL DEFAULT 0,
     UNIQUE (channel_id, user_id, is_sim)
 );
+CREATE TABLE IF NOT EXISTS chs_promo (
+    key TEXT PRIMARY KEY,                      -- 'ads' o id del canal
+    text TEXT NOT NULL DEFAULT '',             -- HTML (conserva el formato)
+    media TEXT,
+    file_id TEXT
+);
 CREATE TABLE IF NOT EXISTS chs_tutorials (
     method TEXT PRIMARY KEY,
     file_id TEXT NOT NULL,
